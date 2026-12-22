@@ -1,19 +1,22 @@
-"""Access-key authentication, signed session cookie and ASGI middleware."""
+"""Access-key authentication, server-side sessions and ASGI middleware."""
 
 from __future__ import annotations
 
-import hashlib
 import hmac
+import secrets
+import threading
+import time
+from collections.abc import Callable
 from html import escape
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from starlette.datastructures import Headers
+from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 COOKIE_NAME = "wavetwin_session"
 COOKIE_MAX_AGE = 7 * 24 * 60 * 60
-_SESSION_LABEL = b"wavetwin-session-v1"
 
 
 def keys_match(candidate: str | None, expected: str) -> bool:
@@ -23,41 +26,94 @@ def keys_match(candidate: str | None, expected: str) -> bool:
     return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
 
 
-def session_value(secret: bytes) -> str:
-    """Return the signed session cookie value for this server process."""
-    return hmac.new(secret, _SESSION_LABEL, hashlib.sha256).hexdigest()
+class SessionStore:
+    """Server-side session tokens with expiry and revocation."""
+
+    def __init__(
+        self,
+        *,
+        max_age: int = COOKIE_MAX_AGE,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.max_age = float(max_age)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._sessions: dict[str, float] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [token for token, expiry in self._sessions.items() if expiry <= now]
+        for token in expired:
+            self._sessions.pop(token, None)
+
+    def create(self) -> str:
+        """Create a fresh session token with the configured lifetime."""
+        token = secrets.token_urlsafe(32)
+        now = self._clock()
+        with self._lock:
+            self._prune_locked(now)
+            self._sessions[token] = now + self.max_age
+        return token
+
+    def is_valid(self, token: str | None) -> bool:
+        """Return whether a token exists, is unexpired and has not been revoked."""
+        if not token:
+            return False
+        now = self._clock()
+        with self._lock:
+            expiry = self._sessions.get(token)
+            if expiry is None:
+                return False
+            if expiry <= now:
+                self._sessions.pop(token, None)
+                return False
+            return True
+
+    def revoke(self, token: str | None) -> bool:
+        """Revoke one session token. Returns whether it existed."""
+        if not token:
+            return False
+        with self._lock:
+            return self._sessions.pop(token, None) is not None
 
 
-def build_session_cookie(
-    secret: bytes,
-    *,
-    clear: bool = False,
-    cookie_name: str = COOKIE_NAME,
-    max_age: int = COOKIE_MAX_AGE,
-) -> str:
-    """Build a Set-Cookie value for the session cookie."""
-    value = "" if clear else session_value(secret)
-    age = 0 if clear else max_age
-    return f"{cookie_name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}"
-
-
-def has_valid_session(
-    cookie_header: str | None,
-    secret: bytes,
-    *,
-    cookie_name: str = COOKIE_NAME,
-) -> bool:
-    """Return whether the Cookie header carries this server's signed session."""
+def cookie_value(cookie_header: str | None, cookie_name: str = COOKIE_NAME) -> str | None:
+    """Return one cookie value from a Cookie header."""
     if not cookie_header:
-        return False
-    expected = session_value(secret)
+        return None
     for part in cookie_header.split(";"):
         if "=" not in part:
             continue
         name, value = part.split("=", 1)
         if name.strip() == cookie_name:
-            return hmac.compare_digest(value.strip(), expected)
-    return False
+            return value.strip()
+    return None
+
+
+def build_session_cookie(
+    token: str,
+    *,
+    clear: bool = False,
+    secure: bool = False,
+    cookie_name: str = COOKIE_NAME,
+    max_age: int = COOKIE_MAX_AGE,
+) -> str:
+    """Build a Set-Cookie value for the server-side session token."""
+    value = "" if clear else token
+    age = 0 if clear else max_age
+    header = f"{cookie_name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}"
+    if secure:
+        header += "; Secure"
+    return header
+
+
+def has_valid_session(
+    cookie_header: str | None,
+    sessions: SessionStore,
+    *,
+    cookie_name: str = COOKIE_NAME,
+) -> bool:
+    """Return whether the Cookie header carries a live session token."""
+    return sessions.is_valid(cookie_value(cookie_header, cookie_name))
 
 
 def sanitize_next(value: str | None) -> str:
@@ -73,7 +129,17 @@ def sanitize_next(value: str | None) -> str:
     parsed = urlsplit(value)
     if parsed.scheme or parsed.netloc:
         return "/"
+    if parsed.path == "/logout":
+        return "/"
     return value
+
+
+def normalize_redirect_path(path: str) -> str:
+    """Normalize a request path to a single leading slash before redirecting."""
+    if not path:
+        return "/"
+    collapsed = "/" + path.lstrip("/")
+    return sanitize_next(collapsed)
 
 
 def origin_allowed(origin: str | None, host: str | None) -> bool:
@@ -113,6 +179,32 @@ def origin_allowed(origin: str | None, host: str | None) -> bool:
     if not host_hostname:
         return False
     return origin_hostname.lower() == host_hostname.lower() and origin_port == host_port
+
+
+def is_https_scope(scope: Scope) -> bool:
+    """Return whether the request arrived over HTTPS or forwarded HTTPS.
+
+    Forwarded headers are trusted only for choosing the cookie Secure flag,
+    never for authentication.
+    """
+    if str(scope.get("scheme") or "").lower() == "https":
+        return True
+    headers = Headers(scope=scope)
+    forwarded = headers.get("x-forwarded-proto")
+    if not forwarded:
+        return False
+    first = forwarded.split(",", 1)[0].strip().lower()
+    return first == "https"
+
+
+def is_https_request(request: Request) -> bool:
+    """Return whether a Starlette request uses HTTPS (or forwarded HTTPS)."""
+    if request.url.scheme.lower() == "https":
+        return True
+    forwarded = request.headers.get("x-forwarded-proto")
+    if not forwarded:
+        return False
+    return forwarded.split(",", 1)[0].strip().lower() == "https"
 
 
 def render_login_page(*, next_path: str = "/", error: str | None = None) -> str:
@@ -202,7 +294,8 @@ class AuthMiddleware:
         app: ASGIApp,
         *,
         access_key: str | None,
-        session_secret: bytes,
+        session_secret: bytes = b"",
+        sessions: SessionStore | None = None,
         cookie_name: str = COOKIE_NAME,
         max_age: int = COOKIE_MAX_AGE,
     ) -> None:
@@ -211,18 +304,22 @@ class AuthMiddleware:
         self.session_secret = session_secret
         self.cookie_name = cookie_name
         self.max_age = max_age
+        self.sessions = sessions or SessionStore(max_age=max_age)
 
-    def _cookie_header(self, *, clear: bool = False) -> str:
+    def _cookie_header(self, token: str = "", *, clear: bool = False, secure: bool = False) -> str:
         return build_session_cookie(
-            self.session_secret,
+            token,
             clear=clear,
+            secure=secure,
             cookie_name=self.cookie_name,
             max_age=self.max_age,
         )
 
     @staticmethod
     def _is_public(path: str) -> bool:
-        return path in {"/login", "/healthz", "/favicon.ico"} or path.startswith("/_nicegui/")
+        return path in {"/login", "/logout", "/healthz", "/favicon.ico"} or path.startswith(
+            "/_nicegui/"
+        )
 
     @staticmethod
     def _is_data_request(path: str, method: str) -> bool:
@@ -267,11 +364,18 @@ class AuthMiddleware:
             key_values = [value for name, value in params if name == "key"]
             if key_values and keys_match(key_values[-1], self.access_key):
                 remaining = [(name, value) for name, value in params if name != "key"]
-                location = path or "/"
+                location = normalize_redirect_path(path or "/")
                 if remaining:
                     location += "?" + urlencode(remaining)
+                token = self.sessions.create()
                 response = RedirectResponse(location, status_code=303)
-                response.headers.append("set-cookie", self._cookie_header())
+                response.headers.append(
+                    "set-cookie",
+                    self._cookie_header(
+                        token,
+                        secure=is_https_scope(scope),
+                    ),
+                )
                 await response(scope, receive, send)
                 return
 
@@ -281,7 +385,7 @@ class AuthMiddleware:
 
         if has_valid_session(
             headers.get("cookie"),
-            self.session_secret,
+            self.sessions,
             cookie_name=self.cookie_name,
         ):
             await self.app(scope, receive, send)

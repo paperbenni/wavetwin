@@ -82,7 +82,8 @@ def render_report(analysis: AnalysisResult, library_root: str | Path | None = No
         lines.append(f"Library: `{library_root}`")
     lines.append("")
     total_reclaimable = sum(group.reclaimable_bytes for group in analysis.groups)
-    lines.append(f"Found {len(analysis.groups)} duplicate groups.")
+    group_word = "group" if len(analysis.groups) == 1 else "groups"
+    lines.append(f"Found {len(analysis.groups)} duplicate {group_word}.")
     lines.append(f"Potential space saving: {format_size(total_reclaimable)}")
     lines.append("")
     if not analysis.groups:

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from wavetwin.domain import (
+    FINGERPRINT_MODE,
     DatabaseError,
     DiscoveredFile,
     StoredFalsePositive,
@@ -22,7 +23,7 @@ from wavetwin.domain import (
     TrashEntry,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA_STATEMENTS = (
     """
@@ -85,6 +86,18 @@ _SCHEMA_STATEMENTS = (
         artist TEXT NOT NULL DEFAULT '',
         album TEXT NOT NULL DEFAULT '',
         UNIQUE (batch_id, relative_path)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS archived_false_positives (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id TEXT NOT NULL REFERENCES trash_batches(batch_id) ON DELETE CASCADE,
+        track_a INTEGER NOT NULL,
+        track_b INTEGER NOT NULL,
+        path_a TEXT NOT NULL,
+        path_b TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (batch_id, track_a, track_b)
     )
     """,
     """
@@ -254,18 +267,40 @@ class Database:
                             album = COALESCE(album, '')
                         """
                     )
+                    self._migrate_fingerprint_mode(connection)
                     self._migrate_fingerprints(connection)
                     connection.execute(
                         "INSERT INTO meta (key, value) VALUES ('schema_version', ?) "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (str(SCHEMA_VERSION),),
                     )
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, OSError) as exc:
             raise DatabaseError(f"Could not open library database {self.path}: {exc}") from exc
 
     @staticmethod
+    def _migrate_fingerprint_mode(connection: sqlite3.Connection) -> None:
+        """Reset stored fingerprints created with a different fpcalc mode.
+
+        Older versions capped fingerprints at 120 seconds. Full-length
+        fingerprints have a different shape, so all processed rows and
+        quarantined entries from an old mode must be reprocessed instead of
+        being silently reused.
+        """
+        row = connection.execute("SELECT value FROM meta WHERE key = 'fingerprint_mode'").fetchone()
+        stored_mode = str(row["value"]) if row is not None else None
+        if stored_mode == FINGERPRINT_MODE:
+            return
+        connection.execute("UPDATE tracks SET processed = 0, fingerprint = '', error = NULL")
+        connection.execute("UPDATE trash_entries SET fingerprint = ''")
+        connection.execute(
+            "INSERT INTO meta (key, value) VALUES ('fingerprint_mode', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (FINGERPRINT_MODE,),
+        )
+
+    @staticmethod
     def _migrate_fingerprints(connection: sqlite3.Connection) -> None:
-        """Reset processed rows whose prototype fingerprints cannot be parsed."""
+        """Reset processed rows whose stored fingerprints cannot be parsed."""
         rows = connection.execute(
             "SELECT id, fingerprint, processed FROM tracks WHERE processed = 1"
         ).fetchall()
@@ -326,6 +361,11 @@ class Database:
                             (row["id"], row["id"]),
                         )
                         connection.execute(
+                            "DELETE FROM archived_false_positives "
+                            "WHERE track_a = ? OR track_b = ? OR path_a = ? OR path_b = ?",
+                            (row["id"], row["id"], path, path),
+                        )
+                        connection.execute(
                             "UPDATE tracks SET filename = ?, size = ?, mtime = ?, "
                             "processed = 0, error = NULL, fingerprint = '', duration = 0, "
                             "bitrate = 0, sample_rate = 0, codec = 'unknown', "
@@ -335,6 +375,16 @@ class Database:
                         changed += 1
                 vanished = [path for path in existing if path not in discovered]
                 for path in vanished:
+                    track_id = int(existing[path]["id"])
+                    connection.execute(
+                        "DELETE FROM false_positives WHERE track_a = ? OR track_b = ?",
+                        (track_id, track_id),
+                    )
+                    connection.execute(
+                        "DELETE FROM archived_false_positives "
+                        "WHERE track_a = ? OR track_b = ? OR path_a = ? OR path_b = ?",
+                        (track_id, track_id, path, path),
+                    )
                     connection.execute("DELETE FROM tracks WHERE path = ?", (path,))
                 return SyncResult(added=added, changed=changed, pruned=len(vanished))
         except sqlite3.Error as exc:
@@ -533,6 +583,57 @@ class Database:
             raise DatabaseError("Cannot record an empty quarantine batch.")
         try:
             with self._connection() as connection, connection:
+                removed_ids = sorted({entry.original_track_id for entry in batch.entries})
+                path_by_id: dict[int, str] = {}
+                for offset in range(0, len(removed_ids), 400):
+                    chunk = removed_ids[offset : offset + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    for row in connection.execute(
+                        f"SELECT id, path FROM tracks WHERE id IN ({placeholders})", chunk
+                    ).fetchall():
+                        path_by_id[int(row["id"])] = str(row["path"])
+                archived_pairs: list[tuple[int, int, str, str, str]] = []
+                pair_ids: set[int] = set()
+                for offset in range(0, len(removed_ids), 400):
+                    chunk = removed_ids[offset : offset + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = connection.execute(
+                        "SELECT track_a, track_b, created_at FROM false_positives "
+                        f"WHERE track_a IN ({placeholders}) OR track_b IN ({placeholders})",
+                        chunk + chunk,
+                    ).fetchall()
+                    for row in rows:
+                        pair_ids.add(int(row["track_a"]))
+                        pair_ids.add(int(row["track_b"]))
+                missing_ids = sorted(pair_ids - set(path_by_id))
+                for offset in range(0, len(missing_ids), 400):
+                    chunk = missing_ids[offset : offset + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    for row in connection.execute(
+                        f"SELECT id, path FROM tracks WHERE id IN ({placeholders})", chunk
+                    ).fetchall():
+                        path_by_id[int(row["id"])] = str(row["path"])
+                seen_pairs: set[tuple[int, int]] = set()
+                for offset in range(0, len(removed_ids), 400):
+                    chunk = removed_ids[offset : offset + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = connection.execute(
+                        "SELECT track_a, track_b, created_at FROM false_positives "
+                        f"WHERE track_a IN ({placeholders}) OR track_b IN ({placeholders})",
+                        chunk + chunk,
+                    ).fetchall()
+                    for row in rows:
+                        pair = (int(row["track_a"]), int(row["track_b"]))
+                        if pair in seen_pairs:
+                            continue
+                        seen_pairs.add(pair)
+                        path_a = path_by_id.get(pair[0])
+                        path_b = path_by_id.get(pair[1])
+                        if path_a is None or path_b is None:
+                            continue
+                        archived_pairs.append(
+                            (pair[0], pair[1], path_a, path_b, str(row["created_at"]))
+                        )
                 for entry in batch.entries:
                     cursor = connection.execute(
                         "DELETE FROM tracks WHERE id = ?", (entry.original_track_id,)
@@ -558,6 +659,15 @@ class Database:
                         batch.restored_at,
                     ),
                 )
+                for track_a, track_b, path_a, path_b, created_at in archived_pairs:
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO archived_false_positives
+                            (batch_id, track_a, track_b, path_a, path_b, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (batch.batch_id, track_a, track_b, path_a, path_b, created_at),
+                    )
                 for entry in batch.entries:
                     connection.execute(
                         """
@@ -653,7 +763,7 @@ class Database:
     def mark_batch_restored(
         self, batch_id: str, entries: Sequence[TrashEntry], restored_at: str
     ) -> None:
-        """Atomically re-insert restored tracks and mark the batch restored."""
+        """Atomically re-insert restored tracks, reactivate pairs and mark restored."""
         try:
             with self._connection() as connection, connection:
                 batch_row = connection.execute(
@@ -663,6 +773,7 @@ class Database:
                     raise DatabaseError("Quarantine batch is no longer recorded.")
                 if str(batch_row["state"]) != "quarantined":
                     raise DatabaseError("This quarantine batch has already been restored.")
+                restored_endpoints: dict[int, tuple[int, str, bool]] = {}
                 for entry in entries:
                     conflict = connection.execute(
                         "SELECT id FROM tracks WHERE path = ?", (entry.original_path,)
@@ -675,6 +786,7 @@ class Database:
                     id_taken = connection.execute(
                         "SELECT 1 FROM tracks WHERE id = ?", (entry.original_track_id,)
                     ).fetchone()
+                    has_fresh_fingerprint = bool(entry.fingerprint)
                     columns = (
                         "id, path, filename, size, mtime, duration, fingerprint, bitrate, "
                         "sample_rate, codec, processed, error, title, artist, album"
@@ -697,16 +809,61 @@ class Database:
                             entry.bitrate,
                             entry.sample_rate,
                             entry.codec,
-                            1,
+                            1 if has_fresh_fingerprint else 0,
                             None,
                             entry.title,
                             entry.artist,
                             entry.album,
                         ]
                     )
-                    connection.execute(
+                    cursor = connection.execute(
                         f"INSERT INTO tracks ({columns}) VALUES ({placeholders})", values
                     )
+                    new_id = (
+                        entry.original_track_id if id_taken is None else int(cursor.lastrowid or 0)
+                    )
+                    restored_endpoints[entry.original_track_id] = (
+                        new_id,
+                        entry.original_path,
+                        has_fresh_fingerprint,
+                    )
+
+                def live_endpoint(original_id: int, path: str) -> int | None:
+                    restored = restored_endpoints.get(original_id)
+                    if restored is not None:
+                        new_id, restored_path, valid = restored
+                        return new_id if valid and restored_path == path else None
+                    row = connection.execute(
+                        "SELECT id, path, processed, fingerprint FROM tracks WHERE id = ?",
+                        (original_id,),
+                    ).fetchone()
+                    if row is None or str(row["path"]) != path or int(row["processed"]) != 1:
+                        return None
+                    try:
+                        valid = bool(parse_fingerprint_text(str(row["fingerprint"])))
+                    except ValueError:
+                        valid = False
+                    return original_id if valid else None
+
+                archived = connection.execute(
+                    "SELECT track_a, track_b, path_a, path_b, created_at "
+                    "FROM archived_false_positives WHERE batch_id = ?",
+                    (batch_id,),
+                ).fetchall()
+                for row in archived:
+                    first = live_endpoint(int(row["track_a"]), str(row["path_a"]))
+                    second = live_endpoint(int(row["track_b"]), str(row["path_b"]))
+                    if first is None or second is None or first == second:
+                        continue
+                    pair = (min(first, second), max(first, second))
+                    connection.execute(
+                        "INSERT OR IGNORE INTO false_positives (track_a, track_b, created_at) "
+                        "VALUES (?, ?, ?)",
+                        (pair[0], pair[1], str(row["created_at"])),
+                    )
+                connection.execute(
+                    "DELETE FROM archived_false_positives WHERE batch_id = ?", (batch_id,)
+                )
                 cursor = connection.execute(
                     "UPDATE trash_batches SET state = 'restored', restored_at = ? "
                     "WHERE batch_id = ? AND state = 'quarantined'",

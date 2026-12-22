@@ -224,8 +224,9 @@ def _run_legacy(argv: Sequence[str]) -> int:
         print("Failed files:")
         for track in database.failed_tracks():
             print(f"  {track.path}: {track.error or 'Unknown error'}")
+    group_word = "group" if outcome.groups == 1 else "groups"
     print(
-        f"Found {outcome.groups} duplicate groups. "
+        f"Found {outcome.groups} duplicate {group_word}. "
         f"Potential space saving: "
         f"{format_size(sum(group.reclaimable_bytes for group in outcome.analysis.groups))}"
     )

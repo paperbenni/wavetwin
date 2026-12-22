@@ -1,24 +1,36 @@
-"""Atomic quarantine moves and restores on the library filesystem.
+"""Atomic quarantine moves, restores and crash reconciliation.
 
-Moves happen on the same filesystem so each rename is atomic. Every failure,
-including cross-device errors or database recording errors, rolls back all
-already-moved files and removes empty folders created for the batch.
+Moves happen on the same filesystem so each rename is atomic. Every directory
+operation is relative to an opened, verified library root descriptor without
+following symlinks. Restores use an atomic no-replace rename so an existing
+target is never overwritten. A durable pending manifest is written before any
+move, finalized after the database commit, and pending or orphaned batches are
+reconciled safely on service startup.
 """
 
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import ctypes
+import errno
 import json
+import logging
 import os
 import re
 import secrets
 import stat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from wavetwin.domain import (
+    DatabaseError,
+    FileChangedError,
+    FileMissingError,
     PathSafetyError,
     RestoreConflictError,
     RestoreError,
@@ -27,21 +39,215 @@ from wavetwin.domain import (
     TrashError,
 )
 from wavetwin.paths import (
-    inspect_file_under_root,
+    TRASH_DIR_PARTS,
+    FileIdentity,
+    RootIdentity,
+    create_child_dir_fd,
+    inspect_beneath_root_fd,
+    open_child_dir_fd,
+    open_parent_and_name_fd,
+    open_subdir_fd,
+    open_verified_root,
     relative_path_for,
-    safe_target_under,
+    snapshot_from_stat,
+    snapshot_identity,
+    stat_child,
     validate_relative_path,
+    verify_library_root,
 )
 
+log = logging.getLogger(__name__)
+
 _BATCH_ID_PATTERN = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]*")
+_MANIFEST_NAME = "manifest.json"
+_RENAME_NOREPLACE = 1
+_O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_DIR_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _O_CLOEXEC
+
+_RENAMEAT2_FN: Any = None
+_RENAMEAT2_LOADED = False
+
+
+@dataclass(frozen=True, slots=True)
+class _MoveContext:
+    source_dir_fd: int
+    source_name: str
+    dest_dir_fd: int
+    dest_name: str
+    expected_source: FileIdentity | None = None
+
+
+_MOVE_CONTEXT: contextvars.ContextVar[_MoveContext | None] = contextvars.ContextVar(
+    "wavetwin_move_context", default=None
+)
+
+
+def _get_renameat2() -> Any:
+    global _RENAMEAT2_FN, _RENAMEAT2_LOADED
+    if _RENAMEAT2_LOADED:
+        return _RENAMEAT2_FN
+    _RENAMEAT2_LOADED = True
+    try:
+        library = ctypes.CDLL(None, use_errno=True)
+        function = getattr(library, "renameat2", None)
+        if function is None:
+            return None
+        function.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        function.restype = ctypes.c_int
+        _RENAMEAT2_FN = function
+    except (OSError, AttributeError):
+        _RENAMEAT2_FN = None
+    return _RENAMEAT2_FN
+
+
+def _rename_noreplace_at(
+    source_dir_fd: int, source_name: str, dest_dir_fd: int, dest_name: str
+) -> None:
+    """Atomically rename without replacing an existing destination."""
+    function = _get_renameat2()
+    if function is not None:
+        result = function(
+            source_dir_fd,
+            os.fsencode(source_name),
+            dest_dir_fd,
+            os.fsencode(dest_name),
+            _RENAME_NOREPLACE,
+        )
+        if result == 0:
+            return
+        error = ctypes.get_errno()
+        unsupported = {errno.EINVAL, errno.ENOSYS}
+        if hasattr(errno, "ENOTSUP"):
+            unsupported.add(errno.ENOTSUP)
+        if error not in unsupported:
+            raise OSError(error, os.strerror(error), dest_name)
+    # Portable fallback: hardlink fails if the destination exists, then unlink
+    # the source. Parent directory descriptors and no-follow are preserved.
+    try:
+        os.link(
+            source_name,
+            dest_name,
+            src_dir_fd=source_dir_fd,
+            dst_dir_fd=dest_dir_fd,
+            follow_symlinks=False,
+        )
+    except OSError as exc:
+        raise OSError(exc.errno, exc.strerror or str(exc), dest_name) from exc
+    try:
+        os.unlink(source_name, dir_fd=source_dir_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(dest_name, dir_fd=dest_dir_fd)
+        raise
+
+
+def _rename_noreplace_paths(source: Path, destination: Path) -> None:
+    source_path = Path(source)
+    destination_path = Path(destination)
+    try:
+        source_parent = os.open(source_path.parent, _DIR_OPEN_FLAGS)
+    except OSError as exc:
+        raise OSError(exc.errno, exc.strerror or str(exc), str(source_path)) from exc
+    try:
+        try:
+            destination_parent = os.open(destination_path.parent, _DIR_OPEN_FLAGS)
+        except OSError as exc:
+            raise OSError(exc.errno, exc.strerror or str(exc), str(destination_path)) from exc
+        try:
+            _rename_noreplace_at(
+                source_parent,
+                source_path.name,
+                destination_parent,
+                destination_path.name,
+            )
+        finally:
+            os.close(destination_parent)
+    finally:
+        os.close(source_parent)
+
+
+@contextmanager
+def _move_context_at(
+    source_dir_fd: int,
+    source_name: str,
+    dest_dir_fd: int,
+    dest_name: str,
+    *,
+    expected_source: FileIdentity | None = None,
+) -> Generator[None]:
+    token = _MOVE_CONTEXT.set(
+        _MoveContext(
+            source_dir_fd=source_dir_fd,
+            source_name=source_name,
+            dest_dir_fd=dest_dir_fd,
+            dest_name=dest_name,
+            expected_source=expected_source,
+        )
+    )
+    try:
+        yield
+    finally:
+        _MOVE_CONTEXT.reset(token)
 
 
 def move_path(source: Path, destination: Path) -> None:
-    """Move one path with an atomic same-filesystem rename.
+    """Move one path with an atomic same-filesystem no-replace rename.
 
-    Kept as a module-level function so tests can simulate move failures.
+    Kept as a module-level function so tests can simulate move failures. When
+    called inside quarantine or restore, the actual rename is relative to
+    already opened directory descriptors and never overwrites a target.
     """
-    os.rename(source, destination)
+    context = _MOVE_CONTEXT.get()
+    if context is not None:
+        for path_arg, dir_fd, label in (
+            (Path(source), context.source_dir_fd, "source"),
+            (Path(destination), context.dest_dir_fd, "destination"),
+        ):
+            try:
+                parent_info = os.lstat(path_arg.parent)
+                opened_info = os.fstat(dir_fd)
+            except OSError as exc:
+                raise FileChangedError(
+                    f"Could not re-verify the {label} folder for {path_arg}: {exc.strerror or exc}"
+                ) from exc
+            if (
+                stat.S_ISLNK(parent_info.st_mode)
+                or not stat.S_ISDIR(parent_info.st_mode)
+                or (parent_info.st_dev, parent_info.st_ino)
+                != (opened_info.st_dev, opened_info.st_ino)
+            ):
+                raise FileChangedError(f"The {label} folder changed before moving {path_arg}")
+        if context.expected_source is not None:
+            try:
+                info = os.stat(
+                    context.source_name,
+                    dir_fd=context.source_dir_fd,
+                    follow_symlinks=False,
+                )
+            except OSError as exc:
+                raise FileChangedError(
+                    f"Source file disappeared before moving: {source}: {exc.strerror or exc}"
+                ) from exc
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+                raise FileChangedError(f"Source file is no longer a regular file: {source}")
+            actual = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            if actual != context.expected_source:
+                raise FileChangedError(f"Source file changed before moving: {source}")
+        _rename_noreplace_at(
+            context.source_dir_fd,
+            context.source_name,
+            context.dest_dir_fd,
+            context.dest_name,
+        )
+        return
+    _rename_noreplace_paths(source, destination)
 
 
 def new_batch_name(now: datetime | None = None) -> str:
@@ -63,83 +269,77 @@ def _validate_batch_id(batch_id: str) -> None:
         raise PathSafetyError(f"Invalid batch id: {batch_id}")
 
 
-def _ensure_real_directory(path: Path, description: str) -> None:
-    """Create a directory if missing and refuse symlinks or non-folders."""
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        try:
-            os.mkdir(path)
-        except FileExistsError:
-            info = os.lstat(path)
-        else:
-            return
-    except OSError as exc:
-        raise TrashError(f"Cannot inspect {description}: {exc.strerror or exc}") from exc
-    if stat.S_ISLNK(info.st_mode):
-        raise TrashError(f"Refusing symlink for {description}: {path}")
-    if not stat.S_ISDIR(info.st_mode):
-        raise TrashError(f"{description} is not a regular folder: {path}")
-
-
 def trash_root_for(root: Path) -> Path:
     """Return the quarantine root under the resolved library root."""
     return Path(root) / ".wavetwin" / "trash"
 
 
-def _ensure_trash_root(root: Path) -> Path:
-    root = Path(root)
-    _ensure_real_directory(root / ".wavetwin", "quarantine folder")
-    trash_root = root / ".wavetwin" / "trash"
-    _ensure_real_directory(trash_root, "quarantine folder")
-    return trash_root
+def _fsync_fd(fd: int) -> None:
+    with contextlib.suppress(OSError):
+        os.fsync(fd)
 
 
-def _cleanup_empty_tree(path: Path) -> None:
-    """Remove empty folders below path, leaving any content untouched."""
-    if not os.path.lexists(path):
-        return
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        return
-    for dirpath, _dirnames, filenames in os.walk(path, topdown=False, followlinks=False):
-        if filenames:
-            continue
+def _close(fd: int | None) -> None:
+    if fd is not None:
         with contextlib.suppress(OSError):
-            os.rmdir(dirpath)
+            os.close(fd)
 
 
-def _write_manifest(batch_dir: Path, manifest: dict[str, Any]) -> Path:
-    manifest_path = batch_dir / "manifest.json"
-    temporary = batch_dir / ".manifest.json.tmp"
-    payload = json.dumps(manifest, indent=2, sort_keys=False) + "\n"
+def _write_manifest_at(batch_fd: int, manifest: dict[str, Any]) -> None:
+    payload = (json.dumps(manifest, indent=2, sort_keys=False) + "\n").encode("utf-8")
+    temp_name = f".manifest.{secrets.token_hex(6)}.tmp"
+    descriptor = os.open(
+        temp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
+        0o600,
+        dir_fd=batch_fd,
+    )
     try:
-        with open(temporary, "w", encoding="utf-8") as handle:
+        with os.fdopen(descriptor, "wb") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, manifest_path)
-    except OSError as exc:
+        os.replace(temp_name, _MANIFEST_NAME, src_dir_fd=batch_fd, dst_dir_fd=batch_fd)
+        _fsync_fd(batch_fd)
+    except BaseException:
         with contextlib.suppress(OSError):
-            temporary.unlink(missing_ok=True)
-        raise TrashError(f"Could not write quarantine manifest: {exc.strerror or exc}") from exc
-    return manifest_path
+            os.unlink(temp_name, dir_fd=batch_fd)
+        raise
 
 
-def _rollback_moves(moved: Sequence[tuple[Path, Path]], created_dirs: Sequence[Path]) -> list[str]:
-    errors: list[str] = []
-    for source, destination in reversed(moved):
-        try:
-            move_path(destination, source)
-        except OSError as exc:
-            errors.append(f"Could not move {destination} back to {source}: {exc.strerror or exc}")
-    for directory in reversed(created_dirs):
-        with contextlib.suppress(OSError):
-            os.rmdir(directory)
-    return errors
+def _read_manifest_at(batch_fd: int) -> dict[str, Any] | None:
+    try:
+        descriptor = os.open(
+            _MANIFEST_NAME, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC, dir_fd=batch_fd
+        )
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            raw = handle.read()
+        payload = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _entry_manifest_dict(entry: TrashEntry) -> dict[str, Any]:
+    return {
+        "track_id": entry.original_track_id,
+        "original_path": entry.original_path,
+        "relative_path": entry.relative_path,
+        "filename": entry.filename,
+        "size": entry.size,
+        "mtime": entry.mtime,
+        "duration": entry.duration,
+        "fingerprint": list(entry.fingerprint),
+        "bitrate": entry.bitrate,
+        "sample_rate": entry.sample_rate,
+        "codec": entry.codec,
+        "title": entry.title,
+        "artist": entry.artist,
+        "album": entry.album,
+    }
 
 
 def build_manifest(
@@ -152,31 +352,138 @@ def build_manifest(
 ) -> dict[str, Any]:
     """Build the JSON-serializable manifest stored inside every batch folder."""
     return {
-        "version": 1,
+        "version": 2,
+        "state": "pending_quarantine",
         "batch_id": batch_id,
         "created_at": created_at,
         "library_root": library_root,
         "keepers": list(keepers),
-        "entries": [
-            {
-                "track_id": entry.original_track_id,
-                "original_path": entry.original_path,
-                "relative_path": entry.relative_path,
-                "filename": entry.filename,
-                "size": entry.size,
-                "mtime": entry.mtime,
-                "duration": entry.duration,
-                "fingerprint": list(entry.fingerprint),
-                "bitrate": entry.bitrate,
-                "sample_rate": entry.sample_rate,
-                "codec": entry.codec,
-                "title": entry.title,
-                "artist": entry.artist,
-                "album": entry.album,
-            }
-            for entry in entries
-        ],
+        "entries": [_entry_manifest_dict(entry) for entry in entries],
     }
+
+
+def _remove_created_dirs(base_fd: int, created: Sequence[tuple[str, ...]]) -> None:
+    for relative in reversed(list(created)):
+        if not relative:
+            continue
+        parent_fd: int | None = None
+        try:
+            parent_fd = open_subdir_fd(base_fd, relative[:-1])
+            os.rmdir(relative[-1], dir_fd=parent_fd)
+        except (OSError, PathSafetyError):
+            pass
+        finally:
+            _close(parent_fd)
+
+
+def _remove_empty_subdirs_fd(dir_fd: int) -> None:
+    try:
+        names = sorted(os.listdir(dir_fd))
+    except OSError:
+        return
+    for name in names:
+        try:
+            info = stat_child(dir_fd, name)
+        except PathSafetyError:
+            continue
+        if info is None or stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            continue
+        try:
+            child_fd = open_child_dir_fd(dir_fd, name)
+        except (OSError, PathSafetyError):
+            continue
+        try:
+            _remove_empty_subdirs_fd(child_fd)
+        finally:
+            _close(child_fd)
+        with contextlib.suppress(OSError):
+            os.rmdir(name, dir_fd=dir_fd)
+
+
+def _open_or_create_trash_dirs(root_fd: int) -> int:
+    dot_fd = open_subdir_fd(root_fd, (".wavetwin",), create=True)
+    try:
+        return open_subdir_fd(dot_fd, ("trash",), create=True)
+    finally:
+        _close(dot_fd)
+
+
+def _cleanup_empty_trash_parents(root_fd: int) -> None:
+    dot_fd: int | None = None
+    try:
+        dot_fd = open_subdir_fd(root_fd, (".wavetwin",))
+        with contextlib.suppress(OSError):
+            os.rmdir("trash", dir_fd=dot_fd)
+    except (OSError, PathSafetyError):
+        pass
+    finally:
+        _close(dot_fd)
+    with contextlib.suppress(OSError):
+        os.rmdir(".wavetwin", dir_fd=root_fd)
+
+
+def _rollback_quarantine_moves(
+    root: Path,
+    root_fd: int,
+    batch_fd: int,
+    batch_id: str,
+    moved: Sequence[tuple[TrashEntry, tuple[str, ...], FileIdentity]],
+) -> list[str]:
+    errors: list[str] = []
+    batch_dir = trash_root_for(root) / batch_id
+    for entry, parts, expected_identity in reversed(list(moved)):
+        source_parent_fd: int | None = None
+        dest_parent_fd: int | None = None
+        try:
+            try:
+                dest_parent_fd, dest_name = open_parent_and_name_fd(batch_fd, parts)
+                dest_info = stat_child(dest_parent_fd, dest_name)
+            except (OSError, PathSafetyError):
+                continue
+            if dest_info is None:
+                continue
+            if (
+                stat.S_ISLNK(dest_info.st_mode)
+                or not stat.S_ISREG(dest_info.st_mode)
+                or (dest_info.st_dev, dest_info.st_ino, dest_info.st_size, dest_info.st_mtime_ns)
+                != expected_identity
+            ):
+                errors.append(
+                    f"Unexpected file in quarantine path: {batch_dir / entry.relative_path}"
+                )
+                continue
+            try:
+                source_parent_fd, source_name = open_parent_and_name_fd(root_fd, parts)
+            except (OSError, PathSafetyError) as exc:
+                errors.append(
+                    f"Could not move {batch_dir / entry.relative_path} back to "
+                    f"{entry.original_path}: {exc}"
+                )
+                continue
+            if stat_child(source_parent_fd, source_name) is not None:
+                errors.append(
+                    f"Could not move {batch_dir / entry.relative_path} back to "
+                    f"{entry.original_path}: destination exists"
+                )
+                continue
+            try:
+                with _move_context_at(
+                    dest_parent_fd,
+                    dest_name,
+                    source_parent_fd,
+                    source_name,
+                    expected_source=expected_identity,
+                ):
+                    move_path(batch_dir / entry.relative_path, Path(entry.original_path))
+            except Exception as exc:
+                errors.append(
+                    f"Could not move {batch_dir / entry.relative_path} back to "
+                    f"{entry.original_path}: {exc}"
+                )
+        finally:
+            _close(source_parent_fd)
+            _close(dest_parent_fd)
+    return errors
 
 
 def quarantine_batch(
@@ -185,11 +492,16 @@ def quarantine_batch(
     entries: Sequence[TrashEntry],
     manifest: dict[str, Any],
     commit: Callable[[], None],
+    *,
+    expected_root: RootIdentity | None = None,
+    expected_files: Mapping[str, FileIdentity] | None = None,
 ) -> Path:
     """Move entries into a fresh quarantine batch and commit the database change.
 
-    Preflight validates every source before any move. On any error all moved
-    files are put back and the freshly created batch folder is cleaned up.
+    Preflight validates every source before any move. A durable pending
+    manifest is written and fsynced before the first move. On any failure or
+    BaseException all moved files are put back without overwriting anything
+    and the freshly created batch folder is cleaned up when possible.
     """
     root = Path(root)
     _validate_batch_id(batch_id)
@@ -198,184 +510,311 @@ def quarantine_batch(
     for entry in entries:
         if entry.batch_id != batch_id:
             raise TrashError("Quarantine entries do not belong to this batch.")
-    trash_root = trash_root_for(root)
-    batch_dir = trash_root / batch_id
-    if os.path.lexists(batch_dir):
-        raise TrashError("The quarantine batch folder already exists.")
-    seen_relative: set[str] = set()
-    prepared: list[tuple[Path, Path, TrashEntry]] = []
-    for entry in entries:
-        try:
-            relative_from_source = relative_path_for(root, entry.original_path)
-            validate_relative_path(entry.relative_path)
-            if relative_from_source != entry.relative_path:
-                raise PathSafetyError(
-                    f"Relative path does not match the original path: {entry.original_path}"
-                )
-            snapshot = inspect_file_under_root(root, entry.original_path)
-        except PathSafetyError as exc:
-            raise TrashError(f"Cannot move {entry.original_path}: {exc}") from exc
-        if snapshot.size != entry.size or snapshot.mtime != entry.mtime:
-            raise TrashError(f"Cannot move {entry.original_path}: the file changed after review.")
-        if entry.relative_path in seen_relative:
-            raise TrashError(f"Duplicate entry in removal batch: {entry.relative_path}")
-        seen_relative.add(entry.relative_path)
-        prepared.append((Path(snapshot.path), batch_dir / entry.relative_path, entry))
+    expected_map = dict(expected_files or {})
+    batch_dir = trash_root_for(root) / batch_id
 
-    moved: list[tuple[Path, Path]] = []
-    created_dirs: list[Path] = []
-    try:
-        try:
-            trash_root = _ensure_trash_root(root)
-            batch_dir = trash_root / batch_id
-            if os.path.lexists(batch_dir):
-                raise TrashError("The quarantine batch folder already exists.")
-            os.mkdir(batch_dir)
-        except FileExistsError as exc:
-            raise TrashError("The quarantine batch folder already exists.") from exc
-        except OSError as exc:
-            raise TrashError(f"Could not prepare quarantine folder: {exc.strerror or exc}") from exc
-        for source, destination, _entry in prepared:
-            parent = destination.parent
-            missing: list[Path] = []
-            cursor = parent
-            while cursor != batch_dir and not os.path.lexists(cursor):
-                missing.append(cursor)
-                cursor = cursor.parent
-            if cursor != batch_dir and os.path.islink(cursor):
-                raise TrashError(f"Refusing symlink in quarantine path: {cursor}")
-            for directory in reversed(missing):
-                os.mkdir(directory)
-                created_dirs.append(directory)
-            if os.path.lexists(destination):
-                raise TrashError(f"Quarantine target already exists: {destination}")
-            move_path(source, destination)
-            moved.append((source, destination))
-        _write_manifest(batch_dir, manifest)
-        try:
-            commit()
-        except Exception as exc:
-            raise TrashError(
-                "Could not record the removal in the library database; all files were moved back."
-            ) from exc
-    except Exception as exc:
-        errors = _rollback_moves(moved, created_dirs)
-        manifest_file = batch_dir / "manifest.json"
-        if not errors:
-            with contextlib.suppress(OSError):
-                manifest_file.unlink(missing_ok=True)
-            _cleanup_empty_tree(batch_dir)
-            # Remove the shared quarantine folders only when they are empty.
-            with contextlib.suppress(OSError):
-                trash_root.rmdir()
-            with contextlib.suppress(OSError):
-                (root / ".wavetwin").rmdir()
-        if isinstance(exc, TrashError):
-            if errors:
+    with open_verified_root(root, expected_root) as (root_fd, identity):
+        seen_relative: set[str] = set()
+        prepared: list[tuple[TrashEntry, tuple[str, ...]]] = []
+        for entry in entries:
+            try:
+                relative_from_source = relative_path_for(root, entry.original_path)
+                validate_relative_path(entry.relative_path)
+                if relative_from_source != entry.relative_path:
+                    raise PathSafetyError(
+                        f"Relative path does not match the original path: {entry.original_path}"
+                    )
+                if entry.relative_path in seen_relative:
+                    raise TrashError(f"Duplicate entry in removal batch: {entry.relative_path}")
+                seen_relative.add(entry.relative_path)
+                parts = validate_relative_path(entry.relative_path)
+                snapshot = inspect_beneath_root_fd(root_fd, parts, entry.original_path)
+            except PathSafetyError as exc:
+                raise TrashError(f"Cannot move {entry.original_path}: {exc}") from exc
+            if snapshot.size != entry.size or snapshot.mtime != entry.mtime:
                 raise TrashError(
-                    f"{exc} Some files could not be moved back: " + "; ".join(errors),
-                    rollback_errors=errors,
+                    f"Cannot move {entry.original_path}: the file changed after review."
+                )
+            expected_identity = expected_map.get(entry.relative_path)
+            if expected_identity is not None and snapshot_identity(snapshot) != expected_identity:
+                raise TrashError(
+                    f"Cannot move {entry.original_path}: the file changed after review."
+                )
+            prepared.append((entry, parts))
+
+        trash_fd: int | None = None
+        batch_fd: int | None = None
+        moved: list[tuple[TrashEntry, tuple[str, ...], FileIdentity]] = []
+        created_batch_dirs: list[tuple[str, ...]] = []
+        pending_manifest = dict(manifest)
+        pending_manifest["version"] = 2
+        pending_manifest["state"] = "pending_quarantine"
+        pending_manifest["batch_id"] = batch_id
+        pending_manifest["library_root"] = str(root)
+        commit_succeeded = False
+
+        try:
+            try:
+                trash_fd = _open_or_create_trash_dirs(root_fd)
+                batch_fd = create_child_dir_fd(trash_fd, batch_id)
+                _fsync_fd(trash_fd)
+            except FileExistsError as exc:
+                raise TrashError("The quarantine batch folder already exists.") from exc
+            except (OSError, PathSafetyError) as exc:
+                raise TrashError(f"Could not prepare quarantine folder: {exc}") from exc
+            try:
+                _write_manifest_at(batch_fd, pending_manifest)
+            except OSError as exc:
+                raise TrashError(
+                    f"Could not write quarantine manifest: {exc.strerror or exc}"
                 ) from exc
+
+            for entry, parts in prepared:
+                source_parent_fd: int | None = None
+                dest_parent_fd: int | None = None
+                try:
+                    verify_library_root(root, identity)
+                    try:
+                        source_parent_fd, source_name = open_parent_and_name_fd(root_fd, parts)
+                        source_info = stat_child(source_parent_fd, source_name)
+                        if source_info is None:
+                            raise TrashError(f"Cannot move {entry.original_path}: file is missing.")
+                        snapshot = snapshot_from_stat(
+                            entry.original_path,
+                            source_info,
+                            display_path=entry.original_path,
+                        )
+                    except PathSafetyError as exc:
+                        raise TrashError(f"Cannot move {entry.original_path}: {exc}") from exc
+                    if snapshot.size != entry.size or snapshot.mtime != entry.mtime:
+                        raise TrashError(
+                            f"Cannot move {entry.original_path}: the file changed after review."
+                        )
+                    expected_identity = expected_map.get(entry.relative_path)
+                    if (
+                        expected_identity is not None
+                        and snapshot_identity(snapshot) != expected_identity
+                    ):
+                        raise TrashError(
+                            f"Cannot move {entry.original_path}: the file changed after review."
+                        )
+                    try:
+                        dest_parent_fd, dest_name = open_parent_and_name_fd(
+                            batch_fd,
+                            parts,
+                            create=True,
+                            created=created_batch_dirs,
+                        )
+                    except (OSError, PathSafetyError) as exc:
+                        raise TrashError(
+                            f"Could not prepare quarantine target for {entry.original_path}: {exc}"
+                        ) from exc
+                    if stat_child(dest_parent_fd, dest_name) is not None:
+                        raise TrashError(
+                            f"Quarantine target already exists: {batch_dir / entry.relative_path}"
+                        )
+                    moved.append((entry, parts, snapshot_identity(snapshot)))
+                    with _move_context_at(
+                        source_parent_fd,
+                        source_name,
+                        dest_parent_fd,
+                        dest_name,
+                        expected_source=snapshot_identity(snapshot),
+                    ):
+                        move_path(Path(entry.original_path), batch_dir / entry.relative_path)
+                finally:
+                    _close(source_parent_fd)
+                    _close(dest_parent_fd)
+
+            _fsync_fd(batch_fd)
+            try:
+                commit()
+            except Exception as exc:
+                raise TrashError(
+                    "Could not record the removal in the library database; "
+                    "all files were moved back."
+                ) from exc
+            commit_succeeded = True
+            final_manifest = dict(pending_manifest)
+            final_manifest["state"] = "quarantined"
+            try:
+                _write_manifest_at(batch_fd, final_manifest)
+            except Exception:
+                log.warning(
+                    "Could not finalize quarantine manifest for %s; startup reconciliation "
+                    "will finalize it.",
+                    batch_id,
+                    exc_info=True,
+                )
+            return batch_dir
+        except BaseException as exc:
+            if commit_succeeded:
+                raise
+            errors: list[str] = []
+            if batch_fd is not None:
+                errors = _rollback_quarantine_moves(root, root_fd, batch_fd, batch_id, moved)
+                if not errors:
+                    with contextlib.suppress(OSError):
+                        os.unlink(_MANIFEST_NAME, dir_fd=batch_fd)
+                    _remove_created_dirs(batch_fd, created_batch_dirs)
+                    _remove_empty_subdirs_fd(batch_fd)
+            if not errors:
+                _close(batch_fd)
+                batch_fd = None
+                if trash_fd is not None:
+                    with contextlib.suppress(OSError):
+                        os.rmdir(batch_id, dir_fd=trash_fd)
+                    _close(trash_fd)
+                    trash_fd = None
+                    _cleanup_empty_trash_parents(root_fd)
+            if isinstance(exc, Exception):
+                if isinstance(exc, TrashError):
+                    if errors:
+                        raise TrashError(
+                            f"{exc} Some files could not be moved back: " + "; ".join(errors),
+                            rollback_errors=errors,
+                        ) from exc
+                    raise
+                if errors:
+                    raise TrashError(
+                        f"Quarantine failed: {exc}. Some files could not be moved back: "
+                        + "; ".join(errors),
+                        rollback_errors=errors,
+                    ) from exc
+                raise TrashError(f"Quarantine failed: {exc}") from exc
+            if errors:
+                log.error(
+                    "Quarantine interrupted for %s with rollback errors: %s",
+                    batch_id,
+                    "; ".join(errors),
+                )
             raise
-        if errors:
-            raise TrashError(
-                f"Quarantine failed: {exc}. Some files could not be moved back: "
-                + "; ".join(errors),
-                rollback_errors=errors,
-            ) from exc
-        raise TrashError(f"Quarantine failed: {exc}") from exc
-    return batch_dir
+        finally:
+            _close(batch_fd)
+            _close(trash_fd)
 
 
-def _is_real_directory(path: Path) -> bool:
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    return stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
-
-
-def _validate_trash_file(
-    batch_dir: Path, relative: str, expected_size: int, conflicts: list[str]
-) -> Path | None:
-    try:
-        parts = validate_relative_path(relative)
-    except PathSafetyError as exc:
-        conflicts.append(str(exc))
+def _preflight_quarantine_file(
+    batch_fd: int | None,
+    batch_dir: Path,
+    parts: Sequence[str],
+    entry: TrashEntry,
+    conflicts: list[str],
+) -> FileIdentity | None:
+    if batch_fd is None:
         return None
-    current = batch_dir
-    if not _is_real_directory(current):
-        conflicts.append(f"Quarantine batch folder is missing or unsafe: {current}")
-        return None
-    for part in parts[:-1]:
-        current = current / part
+    display = str(batch_dir / entry.relative_path)
+    parent_fd: int | None = None
+    try:
         try:
-            info = os.lstat(current)
-        except OSError:
-            conflicts.append(f"Quarantined file is missing: {current}")
+            parent_fd = open_subdir_fd(batch_fd, parts[:-1])
+        except FileMissingError:
+            conflicts.append(f"Quarantined file is missing: {display}")
             return None
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-            conflicts.append(f"Quarantine path is not a regular folder: {current}")
+        except PathSafetyError as exc:
+            conflicts.append(f"Quarantine path is not a regular folder: {display} ({exc})")
             return None
-    leaf = current / parts[-1]
-    try:
-        info = os.lstat(leaf)
-    except OSError:
-        conflicts.append(f"Quarantined file is missing: {leaf}")
-        return None
-    if stat.S_ISLNK(info.st_mode):
-        conflicts.append(f"Refusing symlink in quarantine: {leaf}")
-        return None
-    if not stat.S_ISREG(info.st_mode):
-        conflicts.append(f"Quarantined file is not a regular file: {leaf}")
-        return None
-    if info.st_size != expected_size:
-        conflicts.append(f"Quarantined file changed size: {leaf}")
-        return None
-    return leaf
-
-
-def _target_conflicts(root: Path, relative: str, conflicts: list[str]) -> Path | None:
-    try:
-        target = safe_target_under(root, relative)
-    except PathSafetyError as exc:
-        conflicts.append(str(exc))
-        return None
-    parts = validate_relative_path(relative)
-    current = Path(root)
-    for part in parts[:-1]:
-        current = current / part
-        if not os.path.lexists(current):
-            break
-        try:
-            info = os.lstat(current)
-        except OSError as exc:
-            conflicts.append(f"Cannot inspect {current}: {exc.strerror or exc}")
+        info = stat_child(parent_fd, parts[-1])
+        if info is None:
+            conflicts.append(f"Quarantined file is missing: {display}")
             return None
         if stat.S_ISLNK(info.st_mode):
-            conflicts.append(f"Target folder is a symlink: {current}")
+            conflicts.append(f"Refusing symlink in quarantine: {display}")
             return None
-        if not stat.S_ISDIR(info.st_mode):
-            conflicts.append(f"Target parent is not a folder: {current}")
+        if not stat.S_ISREG(info.st_mode):
+            conflicts.append(f"Quarantined file is not a regular file: {display}")
             return None
-    if os.path.lexists(target):
-        conflicts.append(f"Destination already exists: {target}")
+        if info.st_size != entry.size:
+            conflicts.append(f"Quarantined file changed size: {display}")
+            return None
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    except PathSafetyError as exc:
+        conflicts.append(f"Cannot inspect quarantined file {display}: {exc}")
         return None
-    return target
+    finally:
+        _close(parent_fd)
 
 
-def _ensure_target_parents(target: Path, root: Path, created: list[Path]) -> None:
-    relative_parts = target.relative_to(root).parts[:-1]
-    current = Path(root)
-    for part in relative_parts:
-        current = current / part
-        if os.path.lexists(current):
-            info = os.lstat(current)
-            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-                raise OSError(f"Target parent is not a regular folder: {current}")
-            continue
-        os.mkdir(current)
-        created.append(current)
+def _preflight_restore_target(
+    root_fd: int, root: Path, parts: Sequence[str], conflicts: list[str]
+) -> None:
+    target = str(root.joinpath(*parts))
+    parent_fd: int | None = None
+    try:
+        parent_fd = open_subdir_fd(root_fd, parts[:-1])
+    except FileMissingError:
+        return
+    except PathSafetyError as exc:
+        conflicts.append(f"Target folder is not safe for {target}: {exc}")
+        return
+    try:
+        if stat_child(parent_fd, parts[-1]) is not None:
+            conflicts.append(f"Destination already exists: {target}")
+    finally:
+        _close(parent_fd)
+
+
+def _rollback_restore_moves(
+    root: Path,
+    root_fd: int,
+    batch_fd: int,
+    batch_id: str,
+    moved: Sequence[tuple[TrashEntry, tuple[str, ...], FileIdentity]],
+) -> list[str]:
+    errors: list[str] = []
+    batch_dir = trash_root_for(root) / batch_id
+    for entry, parts, expected_identity in reversed(list(moved)):
+        source_parent_fd: int | None = None
+        dest_parent_fd: int | None = None
+        try:
+            try:
+                source_parent_fd, source_name = open_parent_and_name_fd(root_fd, parts)
+                source_info = stat_child(source_parent_fd, source_name)
+            except (OSError, PathSafetyError):
+                continue
+            if source_info is None:
+                continue
+            if (
+                stat.S_ISLNK(source_info.st_mode)
+                or not stat.S_ISREG(source_info.st_mode)
+                or (
+                    source_info.st_dev,
+                    source_info.st_ino,
+                    source_info.st_size,
+                    source_info.st_mtime_ns,
+                )
+                != expected_identity
+            ):
+                continue
+            try:
+                dest_parent_fd, dest_name = open_parent_and_name_fd(batch_fd, parts, create=True)
+            except (OSError, PathSafetyError) as exc:
+                errors.append(f"Could not move {entry.original_path} back to quarantine: {exc}")
+                continue
+            if stat_child(dest_parent_fd, dest_name) is not None:
+                errors.append(
+                    f"Could not move {entry.original_path} back to quarantine: "
+                    f"destination exists in {batch_dir}"
+                )
+                continue
+            try:
+                with _move_context_at(
+                    source_parent_fd,
+                    source_name,
+                    dest_parent_fd,
+                    dest_name,
+                    expected_source=expected_identity,
+                ):
+                    move_path(
+                        Path(entry.original_path),
+                        batch_dir / entry.relative_path,
+                    )
+            except Exception as exc:
+                errors.append(f"Could not move {entry.original_path} back to quarantine: {exc}")
+        finally:
+            _close(source_parent_fd)
+            _close(dest_parent_fd)
+    return errors
 
 
 def restore_batch_files(
@@ -383,12 +822,15 @@ def restore_batch_files(
     batch: TrashBatch,
     commit: Callable[[], None],
     extra_conflicts: Sequence[str] = (),
+    *,
+    expected_root: RootIdentity | None = None,
 ) -> None:
-    """Restore every entry of a batch or none of them.
+    """Restore every entry of a batch or none of them without overwriting.
 
     Preflight checks every quarantined file and target path before moving
-    anything. Restore never overwrites an existing path. On any failure all
-    already-restored files are moved back to quarantine and new empty folders
+    anything. A pending_restore journal is durable before the first move.
+    Restore never overwrites an existing path. On any failure or BaseException
+    all already-restored files are returned to quarantine and new empty folders
     are removed.
     """
     root = Path(root)
@@ -402,74 +844,535 @@ def restore_batch_files(
         raise RestoreConflictError("This quarantine batch has already been restored.", [])
     if not batch.entries:
         raise RestoreError("This quarantine batch has no recorded entries.")
-    conflicts: list[str] = list(extra_conflicts)
-    trash_root = trash_root_for(root)
-    if not _is_real_directory(root / ".wavetwin") or not _is_real_directory(trash_root):
-        conflicts.append(f"Quarantine folder is missing or unsafe: {trash_root}")
-    batch_dir = trash_root / batch.batch_id
-    if not _is_real_directory(batch_dir):
-        conflicts.append(f"Quarantine batch folder is missing or unsafe: {batch_dir}")
+    batch_dir = trash_root_for(root) / batch.batch_id
 
-    planned: list[tuple[Path, Path]] = []
-    for entry in batch.entries:
-        trash_file: Path | None = None
-        if _is_real_directory(trash_root):
-            trash_file = _validate_trash_file(batch_dir, entry.relative_path, entry.size, conflicts)
-        target = _target_conflicts(root, entry.relative_path, conflicts)
-        if target is not None and target != Path(entry.original_path):
-            conflicts.append(
-                f"Recorded path does not match the library root: {entry.original_path}"
-            )
-            target = None
-        if trash_file is not None and target is not None:
-            planned.append((trash_file, target))
-    if conflicts:
-        raise RestoreConflictError("Cannot restore this batch. Nothing was moved.", conflicts)
-
-    moved: list[tuple[Path, Path]] = []
-    created_dirs: list[Path] = []
-    try:
-        for trash_file, target in planned:
-            _ensure_target_parents(target, root, created_dirs)
-            if os.path.lexists(target):
+    with open_verified_root(root, expected_root) as (root_fd, identity):
+        conflicts: list[str] = list(extra_conflicts)
+        trash_fd: int | None = None
+        batch_fd: int | None = None
+        try:
+            try:
+                trash_fd = open_subdir_fd(root_fd, TRASH_DIR_PARTS)
+            except FileMissingError:
+                conflicts.append(f"Quarantine folder is missing or unsafe: {trash_root_for(root)}")
+            except PathSafetyError as exc:
+                conflicts.append(f"Quarantine folder is missing or unsafe: {exc}")
+            if trash_fd is not None:
+                try:
+                    batch_fd = open_child_dir_fd(trash_fd, batch.batch_id)
+                except FileMissingError:
+                    conflicts.append(f"Quarantine batch folder is missing or unsafe: {batch_dir}")
+                except PathSafetyError as exc:
+                    conflicts.append(f"Quarantine batch folder is missing or unsafe: {exc}")
+            planned: list[tuple[TrashEntry, tuple[str, ...], FileIdentity]] = []
+            for entry in batch.entries:
+                target: Path | None = None
+                try:
+                    parts = validate_relative_path(entry.relative_path)
+                    target = root.joinpath(*parts)
+                    if str(target) != entry.original_path:
+                        conflicts.append(
+                            f"Recorded path does not match the library root: {entry.original_path}"
+                        )
+                        target = None
+                except PathSafetyError as exc:
+                    conflicts.append(str(exc))
+                    parts = ()
+                trash_identity = (
+                    _preflight_quarantine_file(batch_fd, batch_dir, parts, entry, conflicts)
+                    if parts
+                    else None
+                )
+                if parts:
+                    _preflight_restore_target(root_fd, root, parts, conflicts)
+                if trash_identity is not None and target is not None:
+                    planned.append((entry, parts, trash_identity))
+            if conflicts:
+                raise RestoreConflictError(
+                    "Cannot restore this batch. Nothing was moved.", conflicts
+                )
+            if batch_fd is None:
                 raise RestoreConflictError(
                     "Cannot restore this batch. Nothing was moved.",
-                    [f"Destination already exists: {target}"],
+                    [f"Quarantine batch folder is missing or unsafe: {batch_dir}"],
                 )
-            move_path(trash_file, target)
-            moved.append((trash_file, target))
-        try:
-            commit()
-        except Exception as exc:
-            raise RestoreError(
-                "Could not record the restore in the library database; "
-                "all files were returned to quarantine."
-            ) from exc
-    except Exception as exc:
-        errors: list[str] = []
-        for trash_file, target in reversed(moved):
+
+            manifest = _read_manifest_at(batch_fd)
+            if manifest is None:
+                manifest = {
+                    "version": 2,
+                    "batch_id": batch.batch_id,
+                    "created_at": batch.created_at,
+                    "library_root": batch.library_root,
+                    "keepers": [],
+                    "entries": [_entry_manifest_dict(entry) for entry in batch.entries],
+                }
+            manifest["state"] = "pending_restore"
             try:
-                move_path(target, trash_file)
-            except OSError as rollback_exc:
-                errors.append(
-                    f"Could not move {target} back to quarantine: "
-                    f"{rollback_exc.strerror or rollback_exc}"
-                )
-        for directory in reversed(created_dirs):
-            with contextlib.suppress(OSError):
-                os.rmdir(directory)
-        if isinstance(exc, RestoreError):
-            if errors:
+                _write_manifest_at(batch_fd, manifest)
+            except OSError as exc:
                 raise RestoreError(
-                    f"{exc} Some files could not be returned to quarantine: " + "; ".join(errors),
-                    rollback_errors=errors,
+                    f"Could not write restore journal: {exc.strerror or exc}. Nothing was moved."
                 ) from exc
-            raise
-        message = str(exc)
-        if errors:
-            raise RestoreError(
-                f"Restore failed: {message}. Some files could not be returned to quarantine: "
-                + "; ".join(errors),
-                rollback_errors=errors,
-            ) from exc
-        raise RestoreError(f"Restore failed: {message}") from exc
+
+            moved: list[tuple[TrashEntry, tuple[str, ...], FileIdentity]] = []
+            created_dirs: list[tuple[str, ...]] = []
+            commit_succeeded = False
+            try:
+                for entry, parts, expected_identity in planned:
+                    verify_library_root(root, identity)
+                    source_parent_fd: int | None = None
+                    dest_parent_fd: int | None = None
+                    try:
+                        try:
+                            source_parent_fd, source_name = open_parent_and_name_fd(batch_fd, parts)
+                            info = stat_child(source_parent_fd, source_name)
+                            if info is None:
+                                raise RestoreConflictError(
+                                    "Cannot restore this batch. Nothing was moved.",
+                                    [
+                                        "Quarantined file is missing: "
+                                        f"{batch_dir / entry.relative_path}"
+                                    ],
+                                )
+                            identity_now = (
+                                info.st_dev,
+                                info.st_ino,
+                                info.st_size,
+                                info.st_mtime_ns,
+                            )
+                            if (
+                                stat.S_ISLNK(info.st_mode)
+                                or not stat.S_ISREG(info.st_mode)
+                                or identity_now != expected_identity
+                            ):
+                                raise RestoreConflictError(
+                                    "Cannot restore this batch. Nothing was moved.",
+                                    [
+                                        f"Quarantined file changed before restore: "
+                                        f"{batch_dir / entry.relative_path}"
+                                    ],
+                                )
+                            dest_parent_fd, dest_name = open_parent_and_name_fd(
+                                root_fd,
+                                parts,
+                                create=True,
+                                created=created_dirs,
+                            )
+                        except PathSafetyError as exc:
+                            raise RestoreError(f"Restore failed: {exc}") from exc
+                        if stat_child(dest_parent_fd, dest_name) is not None:
+                            raise RestoreConflictError(
+                                "Cannot restore this batch. Nothing was moved.",
+                                [f"Destination already exists: {entry.original_path}"],
+                            )
+                        moved.append((entry, parts, expected_identity))
+                        try:
+                            with _move_context_at(
+                                source_parent_fd,
+                                source_name,
+                                dest_parent_fd,
+                                dest_name,
+                                expected_source=expected_identity,
+                            ):
+                                move_path(
+                                    batch_dir / entry.relative_path,
+                                    Path(entry.original_path),
+                                )
+                        except FileExistsError as exc:
+                            raise RestoreConflictError(
+                                "Cannot restore this batch. Nothing was moved.",
+                                [f"Destination already exists: {entry.original_path}"],
+                            ) from exc
+                    finally:
+                        _close(source_parent_fd)
+                        _close(dest_parent_fd)
+
+                try:
+                    commit()
+                except Exception as exc:
+                    raise RestoreError(
+                        "Could not record the restore in the library database; "
+                        "all files were returned to quarantine."
+                    ) from exc
+                commit_succeeded = True
+                final_manifest = dict(manifest)
+                final_manifest["state"] = "restored"
+                try:
+                    _write_manifest_at(batch_fd, final_manifest)
+                except Exception:
+                    log.warning(
+                        "Could not finalize restore manifest for %s; startup reconciliation "
+                        "will finalize it.",
+                        batch.batch_id,
+                        exc_info=True,
+                    )
+                return
+            except BaseException as exc:
+                if commit_succeeded:
+                    raise
+                errors = _rollback_restore_moves(root, root_fd, batch_fd, batch.batch_id, moved)
+                if not errors:
+                    _remove_created_dirs(root_fd, created_dirs)
+                    with contextlib.suppress(OSError):
+                        os.unlink(_MANIFEST_NAME, dir_fd=batch_fd)
+                    quarantined_manifest = dict(manifest)
+                    quarantined_manifest["state"] = "quarantined"
+                    try:
+                        _write_manifest_at(batch_fd, quarantined_manifest)
+                    except Exception:
+                        log.warning(
+                            "Could not restore quarantined manifest state for %s",
+                            batch.batch_id,
+                            exc_info=True,
+                        )
+                if isinstance(exc, RestoreConflictError):
+                    if errors:
+                        raise RestoreError(
+                            f"{exc} Some files could not be returned to quarantine: "
+                            + "; ".join(errors),
+                            rollback_errors=errors,
+                        ) from exc
+                    raise
+                if isinstance(exc, RestoreError):
+                    if errors:
+                        raise RestoreError(
+                            f"{exc} Some files could not be returned to quarantine: "
+                            + "; ".join(errors),
+                            rollback_errors=errors,
+                        ) from exc
+                    raise
+                if isinstance(exc, Exception):
+                    message = str(exc)
+                    if errors:
+                        raise RestoreError(
+                            f"Restore failed: {message}. Some files could not be returned to "
+                            "quarantine: " + "; ".join(errors),
+                            rollback_errors=errors,
+                        ) from exc
+                    raise RestoreError(f"Restore failed: {message}") from exc
+                if errors:
+                    log.error(
+                        "Restore interrupted for %s with rollback errors: %s",
+                        batch.batch_id,
+                        "; ".join(errors),
+                    )
+                raise
+        finally:
+            _close(batch_fd)
+            _close(trash_fd)
+
+
+def _dir_is_empty_fd(dir_fd: int) -> bool:
+    try:
+        return not os.listdir(dir_fd)
+    except OSError:
+        return False
+
+
+def _reconcile_pending_quarantine(
+    root_fd: int,
+    batch_fd: int,
+    manifest: dict[str, Any],
+    root: Path,
+    batch_name: str,
+) -> tuple[list[str], bool]:
+    warnings: list[str] = []
+    clean = True
+    raw_entries = manifest.get("entries")
+    if not isinstance(raw_entries, list):
+        return [f"Pending quarantine {batch_name} has no valid entries; left untouched."], False
+    batch_dir = trash_root_for(root) / batch_name
+    for raw in raw_entries:
+        if not isinstance(raw, dict):
+            warnings.append(f"Pending quarantine {batch_name} has an invalid entry.")
+            clean = False
+            continue
+        relative = raw.get("relative_path")
+        original_path = raw.get("original_path")
+        if not isinstance(relative, str) or not isinstance(original_path, str):
+            warnings.append(f"Pending quarantine {batch_name} has an invalid entry.")
+            clean = False
+            continue
+        try:
+            parts = validate_relative_path(relative)
+            target = root.joinpath(*parts)
+            if str(target) != original_path:
+                warnings.append(
+                    f"Pending quarantine {batch_name} entry path does not match root: "
+                    f"{original_path}"
+                )
+                clean = False
+                continue
+        except PathSafetyError as exc:
+            warnings.append(f"Pending quarantine {batch_name}: {exc}")
+            clean = False
+            continue
+        source_parent_fd: int | None = None
+        dest_parent_fd: int | None = None
+        try:
+            try:
+                batch_snapshot = inspect_beneath_root_fd(batch_fd, parts, str(batch_dir / relative))
+            except FileMissingError:
+                batch_snapshot = None
+            except PathSafetyError as exc:
+                warnings.append(f"Pending quarantine {batch_name}: {exc}")
+                clean = False
+                continue
+            try:
+                root_snapshot = inspect_beneath_root_fd(root_fd, parts, original_path)
+            except FileMissingError:
+                root_snapshot = None
+            except PathSafetyError as exc:
+                warnings.append(
+                    f"Cannot roll back pending quarantine {batch_name} to {original_path}: {exc}"
+                )
+                clean = False
+                continue
+            if batch_snapshot is None:
+                if root_snapshot is None:
+                    warnings.append(f"Pending quarantine {batch_name} lost file: {original_path}")
+                    clean = False
+                continue
+            if root_snapshot is not None:
+                warnings.append(
+                    f"Cannot roll back pending quarantine {batch_name}: "
+                    f"destination already exists: {original_path}"
+                )
+                clean = False
+                continue
+            try:
+                source_parent_fd, source_name = open_parent_and_name_fd(batch_fd, parts)
+                dest_parent_fd, dest_name = open_parent_and_name_fd(root_fd, parts, create=True)
+                if stat_child(dest_parent_fd, dest_name) is not None:
+                    warnings.append(
+                        f"Cannot roll back pending quarantine {batch_name}: "
+                        f"destination already exists: {original_path}"
+                    )
+                    clean = False
+                    continue
+                with _move_context_at(
+                    source_parent_fd,
+                    source_name,
+                    dest_parent_fd,
+                    dest_name,
+                    expected_source=snapshot_identity(batch_snapshot),
+                ):
+                    move_path(batch_dir / relative, target)
+            except Exception as exc:
+                warnings.append(
+                    f"Could not roll back pending quarantine {batch_name} file "
+                    f"{original_path}: {exc}"
+                )
+                clean = False
+        finally:
+            _close(source_parent_fd)
+            _close(dest_parent_fd)
+    if clean:
+        with contextlib.suppress(OSError):
+            os.unlink(_MANIFEST_NAME, dir_fd=batch_fd)
+        _remove_empty_subdirs_fd(batch_fd)
+        if not _dir_is_empty_fd(batch_fd):
+            warnings.append(
+                f"Pending quarantine {batch_name} still contains unexpected files; left in place."
+            )
+            clean = False
+    return warnings, clean
+
+
+def _reconcile_pending_restore(
+    root_fd: int,
+    batch_fd: int,
+    manifest: dict[str, Any],
+    root: Path,
+    batch_name: str,
+) -> list[str]:
+    warnings: list[str] = []
+    raw_entries = manifest.get("entries")
+    if not isinstance(raw_entries, list):
+        return [f"Pending restore {batch_name} has no valid entries; left untouched."]
+    batch_dir = trash_root_for(root) / batch_name
+    conflicts = False
+    for raw in raw_entries:
+        if not isinstance(raw, dict):
+            warnings.append(f"Pending restore {batch_name} has an invalid entry.")
+            conflicts = True
+            continue
+        relative = raw.get("relative_path")
+        original_path = raw.get("original_path")
+        if not isinstance(relative, str) or not isinstance(original_path, str):
+            warnings.append(f"Pending restore {batch_name} has an invalid entry.")
+            conflicts = True
+            continue
+        try:
+            parts = validate_relative_path(relative)
+            target = root.joinpath(*parts)
+            if str(target) != original_path:
+                warnings.append(
+                    f"Pending restore {batch_name} entry path does not match root: {original_path}"
+                )
+                conflicts = True
+                continue
+        except PathSafetyError as exc:
+            warnings.append(f"Pending restore {batch_name}: {exc}")
+            conflicts = True
+            continue
+        source_parent_fd: int | None = None
+        dest_parent_fd: int | None = None
+        try:
+            try:
+                root_snapshot = inspect_beneath_root_fd(root_fd, parts, original_path)
+            except FileMissingError:
+                root_snapshot = None
+            except PathSafetyError as exc:
+                warnings.append(f"Pending restore {batch_name}: {exc}")
+                conflicts = True
+                continue
+            try:
+                batch_snapshot = inspect_beneath_root_fd(batch_fd, parts, str(batch_dir / relative))
+            except FileMissingError:
+                batch_snapshot = None
+            except PathSafetyError as exc:
+                warnings.append(f"Pending restore {batch_name}: {exc}")
+                conflicts = True
+                continue
+            if root_snapshot is None:
+                continue
+            if batch_snapshot is not None:
+                warnings.append(
+                    f"Cannot roll back pending restore {batch_name}: "
+                    f"both target and quarantine file exist for {original_path}"
+                )
+                conflicts = True
+                continue
+            try:
+                source_parent_fd, source_name = open_parent_and_name_fd(root_fd, parts)
+                dest_parent_fd, dest_name = open_parent_and_name_fd(batch_fd, parts, create=True)
+                if stat_child(dest_parent_fd, dest_name) is not None:
+                    conflicts = True
+                    continue
+                with _move_context_at(
+                    source_parent_fd,
+                    source_name,
+                    dest_parent_fd,
+                    dest_name,
+                    expected_source=snapshot_identity(root_snapshot),
+                ):
+                    move_path(target, batch_dir / relative)
+            except Exception as exc:
+                warnings.append(
+                    f"Could not roll back pending restore {batch_name} file {original_path}: {exc}"
+                )
+                conflicts = True
+        finally:
+            _close(source_parent_fd)
+            _close(dest_parent_fd)
+    if not conflicts:
+        updated = dict(manifest)
+        updated["state"] = "quarantined"
+        try:
+            _write_manifest_at(batch_fd, updated)
+        except Exception as exc:
+            warnings.append(f"Could not finalize reconciliation for {batch_name}: {exc}")
+    return warnings
+
+
+def reconcile_trash_batches(
+    root: Path, db: Any, expected_root: RootIdentity | None = None
+) -> list[str]:
+    """Reconcile pending or orphan quarantine batches on service startup.
+
+    Committed batches finalize their manifest without moving files. Pending
+    quarantine batches roll files back to their original paths without
+    overwriting anything. Pending restore batches with the database still
+    quarantined return any restored files to quarantine. Unexpected contents
+    are left in place and reported as warnings.
+    """
+    warnings: list[str] = []
+    root = Path(root)
+    with open_verified_root(root, expected_root) as (root_fd, _identity):
+        try:
+            trash_fd = open_subdir_fd(root_fd, TRASH_DIR_PARTS)
+        except FileMissingError:
+            return warnings
+        except PathSafetyError as exc:
+            return [f"Skipping quarantine reconciliation: {exc}"]
+        try:
+            try:
+                entries = sorted(os.listdir(trash_fd))
+            except OSError as exc:
+                return [f"Could not list quarantine folder: {exc}"]
+            for name in entries:
+                if not _BATCH_ID_PATTERN.fullmatch(name) or ".." in name:
+                    warnings.append(f"Unexpected entry in quarantine folder: {name}")
+                    continue
+                try:
+                    batch_fd = open_child_dir_fd(trash_fd, name)
+                except (FileMissingError, PathSafetyError):
+                    warnings.append(f"Unexpected non-folder entry in quarantine: {name}")
+                    continue
+                try:
+                    manifest = _read_manifest_at(batch_fd)
+                    try:
+                        batch = db.get_trash_batch(name)
+                    except DatabaseError as exc:
+                        warnings.append(f"Could not inspect database for quarantine {name}: {exc}")
+                        continue
+                    if manifest is None:
+                        if batch is None and _dir_is_empty_fd(batch_fd):
+                            _close(batch_fd)
+                            batch_fd = None
+                            with contextlib.suppress(OSError):
+                                os.rmdir(name, dir_fd=trash_fd)
+                            continue
+                        warnings.append(
+                            f"Quarantine folder {name} has no readable manifest; left untouched."
+                        )
+                        continue
+                    state = str(manifest.get("state") or "")
+                    if batch is not None:
+                        if batch.state == "quarantined":
+                            if state == "pending_restore":
+                                warnings.extend(
+                                    _reconcile_pending_restore(
+                                        root_fd, batch_fd, manifest, root, name
+                                    )
+                                )
+                            elif state != "quarantined":
+                                manifest["state"] = "quarantined"
+                                try:
+                                    _write_manifest_at(batch_fd, manifest)
+                                except Exception as exc:
+                                    warnings.append(
+                                        f"Could not finalize manifest for {name}: {exc}"
+                                    )
+                        elif batch.state == "restored" and state != "restored":
+                            manifest["state"] = "restored"
+                            try:
+                                _write_manifest_at(batch_fd, manifest)
+                            except Exception as exc:
+                                warnings.append(
+                                    f"Could not finalize restored manifest for {name}: {exc}"
+                                )
+                    else:
+                        if state in {"pending_restore", "restored"}:
+                            warnings.append(
+                                f"Orphan quarantine folder {name} has unexpected state "
+                                f"{state!r}; left untouched."
+                            )
+                            continue
+                        new_warnings, clean = _reconcile_pending_quarantine(
+                            root_fd, batch_fd, manifest, root, name
+                        )
+                        warnings.extend(new_warnings)
+                        if clean:
+                            _close(batch_fd)
+                            batch_fd = None
+                            with contextlib.suppress(OSError):
+                                os.rmdir(name, dir_fd=trash_fd)
+                finally:
+                    _close(batch_fd)
+        finally:
+            _close(trash_fd)
+        _cleanup_empty_trash_parents(root_fd)
+    return warnings

@@ -64,8 +64,9 @@ def test_migrates_old_prototype_database(tmp_path: Path) -> None:
     database = Database(db_path)
     database.initialize()
     tracks = {track.filename: track for track in database.all_tracks()}
-    assert tracks["ok.mp3"].processed is True
-    assert tracks["ok.mp3"].fingerprint == (1, 2, 3)
+    # Old databases without the full-length fingerprint mode are reset for reprocessing.
+    assert tracks["ok.mp3"].processed is False
+    assert tracks["ok.mp3"].fingerprint == ()
     assert tracks["ok.mp3"].title == ""
     assert tracks["ok.mp3"].artist == ""
     assert tracks["ok.mp3"].album == ""
@@ -83,7 +84,8 @@ def test_migrates_old_prototype_database(tmp_path: Path) -> None:
     assert pending.codec == "unknown"
     assert pending.title == ""
     assert pending.error is None
-    assert database.get_meta("schema_version") == "2"
+    assert database.get_meta("schema_version") == "3"
+    assert database.get_meta("fingerprint_mode") == "full-length-v1"
     database.set_meta("probe", "value")
     assert database.get_meta("probe") == "value"
     database.initialize()

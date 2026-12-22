@@ -9,7 +9,7 @@ from pathlib import Path
 
 from wavetwin.domain import AudioMetadata, AudioProcessingError, MissingToolsError
 
-TOOL_TIMEOUT_SECONDS = 120
+TOOL_TIMEOUT_SECONDS = 300
 
 
 def missing_audio_tools() -> list[str]:
@@ -71,13 +71,14 @@ def _run_tool(command: list[str], *, description: str) -> str:
 
 
 def fingerprint_file(path: str | Path) -> tuple[tuple[int, ...], float]:
-    """Return the raw chromaprint fingerprint and duration for a file.
+    """Return the full-length raw chromaprint fingerprint and duration for a file.
 
-    Raises AudioProcessingError if fpcalc fails, returns invalid JSON or
-    returns an empty fingerprint.
+    fpcalc receives -length 0, which disables its default cap so files longer
+    than 120 seconds are fingerprinted completely. Raises AudioProcessingError
+    if fpcalc fails, returns invalid JSON or returns an empty fingerprint.
     """
     output = _run_tool(
-        ["fpcalc", "-length", "120", "-raw", "-json", str(path)],
+        ["fpcalc", "-length", "0", "-raw", "-json", str(path)],
         description="fpcalc",
     )
     try:

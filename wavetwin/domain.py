@@ -11,7 +11,12 @@ import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from wavetwin.formatting import format_bitrate, format_sample_rate, format_size
+from wavetwin.formatting import (
+    format_bitrate,
+    format_sample_rate,
+    format_size,
+    removal_phrase,
+)
 
 AUDIO_EXTENSIONS = frozenset(
     {
@@ -34,6 +39,7 @@ AUDIO_EXTENSIONS = frozenset(
 SIMILARITY_THRESHOLD = 0.80
 SIMILARITY_QUICK_THRESHOLD = 0.60
 DURATION_TOLERANCE_SECONDS = 3.0
+FINGERPRINT_MODE = "full-length-v1"
 
 MAX_WORKERS = 2
 PLAN_TTL_SECONDS = 900.0
@@ -332,6 +338,9 @@ class FileSnapshot:
     path: str
     size: int
     mtime: float
+    device: int = 0
+    inode: int = 0
+    mtime_ns: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,7 +355,11 @@ class RemovalSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class PlanGroup:
-    """One group and keeper captured by a removal plan."""
+    """One group and keeper captured by a removal plan.
+
+    The keeper can never be part of the removals, removal ids and paths are
+    unique, and both keeper and removals must belong to the captured group.
+    """
 
     group_id: str
     member_ids: tuple[int, ...]
@@ -356,6 +369,63 @@ class PlanGroup:
     keeper_size: int
     keeper_mtime: float
     removals: tuple[RemovalSnapshot, ...]
+
+    def __post_init__(self) -> None:
+        if not self.group_id:
+            raise ValueError("A plan group needs a group id.")
+        removal_ids = [snapshot.track_id for snapshot in self.removals]
+        if len(removal_ids) != len(set(removal_ids)):
+            raise ValueError("A plan group cannot list a removal twice.")
+        removal_paths = [snapshot.path for snapshot in self.removals]
+        if len(removal_paths) != len(set(removal_paths)):
+            raise ValueError("A plan group cannot list the same path twice.")
+        if self.keeper_id in removal_ids:
+            raise ValueError("The keeper cannot also be listed for removal.")
+        expected_members = {self.keeper_id, *removal_ids}
+        if set(self.member_ids) != expected_members or len(self.member_ids) != len(
+            expected_members
+        ):
+            raise ValueError("Plan group members must match the keeper and removals.")
+
+
+@dataclass(frozen=True, slots=True)
+class BulkGroupEligibility:
+    """Snapshot-aware eligibility of one duplicate group for bulk removal."""
+
+    group: DuplicateGroup
+    keeper: Track
+    eligible: bool
+    reason: str | None = None
+    plan_group: PlanGroup | None = None
+
+    @property
+    def removal_count(self) -> int:
+        if self.plan_group is None:
+            return 0
+        return len(self.plan_group.removals)
+
+
+@dataclass(frozen=True, slots=True)
+class BulkEligibility:
+    """Eligibility for every current group, including skipped groups and reasons."""
+
+    groups: tuple[BulkGroupEligibility, ...]
+
+    @property
+    def eligible(self) -> tuple[BulkGroupEligibility, ...]:
+        return tuple(item for item in self.groups if item.eligible)
+
+    @property
+    def skipped(self) -> tuple[BulkGroupEligibility, ...]:
+        return tuple(item for item in self.groups if not item.eligible)
+
+    @property
+    def removal_count(self) -> int:
+        return sum(item.removal_count for item in self.eligible)
+
+    @property
+    def eligible_group_count(self) -> int:
+        return len(self.eligible)
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,6 +439,22 @@ class RemovalPlan:
     created_at: float
     expires_at: float
     bulk: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.token or not self.library_id:
+            raise ValueError("A removal plan needs a token and library id.")
+        if not self.groups:
+            raise ValueError("A removal plan needs at least one group.")
+        if self.expires_at < self.created_at:
+            raise ValueError("A removal plan cannot expire before it was created.")
+        removal_ids = [snapshot.track_id for group in self.groups for snapshot in group.removals]
+        if len(removal_ids) != len(set(removal_ids)):
+            raise ValueError("A removal plan cannot list a track twice.")
+        removal_paths = [snapshot.path for group in self.groups for snapshot in group.removals]
+        if len(removal_paths) != len(set(removal_paths)):
+            raise ValueError("A removal plan cannot list a path twice.")
+        if self.phrase != removal_phrase(len(removal_ids)):
+            raise ValueError("The removal phrase does not match the plan count.")
 
     @property
     def removal_count(self) -> int:

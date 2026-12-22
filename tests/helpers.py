@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 import math
 import os
 import random
@@ -47,6 +48,56 @@ def make_wav(
         handle.setsampwidth(2)
         handle.setframerate(rate)
         handle.writeframes(frames)
+    return path
+
+
+def make_signature_wav(
+    path: Path,
+    *,
+    prefix_seconds: float = 121.0,
+    tail_seconds: float = 35.0,
+    seed: int = 1,
+    rate: int = 22050,
+) -> Path:
+    """Write a long deterministic WAV with a shared prefix and seeded tail.
+
+    Two files with the same prefix_seconds and different seeds share everything
+    before the 120 second mark and differ afterwards. 121 seconds of shared
+    prefix plus 35 seconds of different tail keeps the full fingerprint ratio
+    below 0.80 while a 120 second capped fingerprint would be identical.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    one_second = array.array(
+        "h",
+        [
+            int(
+                12000
+                * math.sin(
+                    2.0
+                    * math.pi
+                    * (220 + 80 * math.sin(2 * math.pi * 1.5 * index / rate))
+                    * index
+                    / rate
+                )
+            )
+            for index in range(rate)
+        ],
+    )
+    total_prefix = int(rate * prefix_seconds)
+    samples = array.array("h", one_second * (total_prefix // rate))
+    samples.extend(one_second[: total_prefix % rate])
+    rng = random.Random(seed)
+    samples.extend(
+        array.array(
+            "h",
+            [int(6000 * (rng.random() * 2.0 - 1.0)) for _ in range(int(rate * tail_seconds))],
+        )
+    )
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(samples.tobytes())
     return path
 
 

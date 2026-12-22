@@ -34,7 +34,12 @@ from wavetwin.domain import (
     reclaimable_bytes,
     recommend_keeper,
 )
-from wavetwin.paths import inspect_file_under_root
+from wavetwin.paths import (
+    RootIdentity,
+    inspect_file_under_root,
+    snapshot_identity,
+    verify_library_root,
+)
 from wavetwin.similarity import fingerprint_similarity
 
 log = logging.getLogger(__name__)
@@ -73,12 +78,17 @@ class ScanOutcome:
 ProgressCallback = Callable[[ScanProgress], None]
 
 
-def discover_audio_files(root: Path) -> tuple[list[DiscoveredFile], list[str]]:
+def discover_audio_files(
+    root: Path, *, expected_root: RootIdentity | None = None
+) -> tuple[list[DiscoveredFile], list[str]]:
     """Walk the library root without following symlinks and find audio files.
 
     Hidden files and folders (including .wavetwin), symlinks and non-regular
-    files are skipped. Unreadable folders are returned as plain warnings.
+    files are skipped. Unreadable folders are returned as plain warnings. The
+    root itself must be a real, resolved directory before and after the walk.
     """
+    root = Path(root)
+    identity = verify_library_root(root, expected_root)
     discovered: list[DiscoveredFile] = []
     errors: list[str] = []
 
@@ -121,22 +131,32 @@ def discover_audio_files(root: Path) -> tuple[list[DiscoveredFile], list[str]]:
                     mtime=info.st_mtime,
                 )
             )
+    verify_library_root(root, identity)
     return discovered, errors
 
 
-def process_track(db: Database, root: Path, track: Track) -> str | None:
+def process_track(
+    db: Database, root: Path, track: Track, *, root_identity: RootIdentity | None = None
+) -> str | None:
     """Fingerprint and probe one track, recording either success or an error.
 
-    Returns None on success or a short error description on failure.
+    Returns None on success or a short error description on failure. The file
+    identity, size and mtime are checked before and after external tools run.
     """
     try:
-        snapshot = inspect_file_under_root(root, track.path)
+        snapshot = inspect_file_under_root(root, track.path, expected_root=root_identity)
         if snapshot.size != track.size or snapshot.mtime != track.mtime:
             raise AudioProcessingError(
                 "The file changed while it was being scanned; it will be retried next scan."
             )
+        before = snapshot_identity(snapshot)
         fingerprint, fpcalc_duration = fingerprint_file(track.path)
         metadata = probe_file(track.path)
+        after_snapshot = inspect_file_under_root(root, track.path, expected_root=root_identity)
+        if snapshot_identity(after_snapshot) != before:
+            raise AudioProcessingError(
+                "The file changed while it was being scanned; it will be retried next scan."
+            )
         duration = metadata.duration if metadata.duration > 0 else fpcalc_duration
         db.mark_track_processed(
             track.id,
@@ -272,8 +292,11 @@ def run_scan(
     progress: ProgressCallback | None = None,
     *,
     max_workers: int = MAX_WORKERS,
+    root_identity: RootIdentity | None = None,
 ) -> ScanOutcome:
     """Run a complete scan: discover, synchronize, fingerprint and analyze."""
+    root = Path(root)
+    identity = verify_library_root(root, root_identity)
     emit = progress or (lambda _progress: None)
 
     def emit_progress(
@@ -294,7 +317,8 @@ def run_scan(
         )
 
     emit_progress("discovering")
-    files, discovery_errors = discover_audio_files(root)
+    files, discovery_errors = discover_audio_files(root, expected_root=identity)
+    verify_library_root(root, identity)
     sync_result = db.sync_discovered(files)
     pending = db.pending_tracks()
     total = len(pending)
@@ -305,7 +329,8 @@ def run_scan(
             max_workers=max_workers, thread_name_prefix="wavetwin-fingerprint"
         ) as pool:
             future_to_track = {
-                pool.submit(process_track, db, root, track): track for track in pending
+                pool.submit(process_track, db, root, track, root_identity=identity): track
+                for track in pending
             }
             for completed, future in enumerate(as_completed(future_to_track), start=1):
                 track = future_to_track[future]
@@ -327,6 +352,7 @@ def run_scan(
                     current_file=track.filename,
                 )
     emit_progress("analyzing", completed=total, total=total)
+    verify_library_root(root, identity)
     analysis = analyze_database(db)
     return ScanOutcome(
         discovered=len(files),

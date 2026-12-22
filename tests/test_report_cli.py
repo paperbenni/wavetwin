@@ -65,7 +65,7 @@ def test_render_report_contains_groups_scores_and_escaped_paths() -> None:
     text = render_report(analysis, "/music")
     assert text.startswith("# Wave Twin duplicate report")
     assert "Library: `/music`" in text
-    assert "Found 1 duplicate groups." in text
+    assert "Found 1 duplicate group." in text
     assert "Potential space saving:" in text
     assert "## Group 1: Song Title" in text
     assert make_group_id([1, 2]) in text
@@ -162,7 +162,7 @@ def test_cli_legacy_scan_writes_database_and_report(tmp_path: Path) -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "Found 1 duplicate groups" in result.stdout
+    assert "Found 1 duplicate group." in result.stdout
     assert "Report saved to" in result.stdout
     assert db_file.exists()
     assert report_file.exists()
@@ -190,6 +190,6 @@ def test_cli_legacy_scan_writes_database_and_report(tmp_path: Path) -> None:
     )
     assert second.returncode == 0, second.stderr
     assert "new: 0, changed: 0, removed: 0" in second.stdout
-    assert "Found 1 duplicate groups" in second.stdout
+    assert "Found 1 duplicate group." in second.stdout
     database = Database(db_file)
     assert len(database.processed_tracks()) == 3
