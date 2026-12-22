@@ -1,3 +1,3 @@
-"""Wavetwin - Find duplicate audio files using acoustic fingerprinting."""
+"""Wave Twin: find duplicate audio files and safely quarantine copies."""
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"

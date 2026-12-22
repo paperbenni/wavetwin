@@ -1,9 +1,27 @@
-dist/wavetwin-0.1.0-py3-none-any.whl
-dist
-wavetwin/__pycache__
+# Virtual environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.ty_cache/
+.mypy_cache/
+.nicegui/
+.wavetwin-demo-data/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Local databases, reports and test audio
+*.db
+*.db-wal
+*.db-shm
+duplicates_report.md
+test_report.md
 *.wav
 *.mp3
 *.aac
 *.ogg
-*.db
-duplicates_report.md
+*.flac

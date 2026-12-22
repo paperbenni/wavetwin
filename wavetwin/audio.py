@@ -1,190 +1,194 @@
-import subprocess
+"""External audio tool wrappers: fpcalc fingerprints and ffprobe metadata."""
+
+from __future__ import annotations
+
 import json
-import sys
+import os
+import subprocess
+from pathlib import Path
+
+from wavetwin.domain import AudioMetadata, AudioProcessingError, MissingToolsError
+
+TOOL_TIMEOUT_SECONDS = 120
 
 
-AUDIO_EXTENSIONS = {
-    ".mp3",
-    ".m4a",
-    ".aac",
-    ".ogg",
-    ".opus",
-    ".flac",
-    ".wav",
-    ".aiff",
-    ".aif",
-    ".wma",
-    ".mp4",
-    ".3gp",
-    ".webm",
-}
-
-# Quality score constants
-SCORE_LOSSLESS = 50
-SCORE_OPUS = 35
-SCORE_AAC = 35
-SCORE_MP3 = 30
-SCORE_OGG = 25
-SCORE_OTHER = 10
-
-SCORE_BITRATE_HIGH = 30  # >= 320 kbps
-SCORE_BITRATE_GOOD = 25  # >= 256 kbps
-SCORE_BITRATE_MEDIUM = 20  # >= 192 kbps
-SCORE_BITRATE_LOW = 15  # >= 128 kbps
-SCORE_BITRATE_MIN = 5  # < 128 kbps
-
-SCORE_SAMPLE_RATE_HIGH = 20  # >= 96 kHz
-SCORE_SAMPLE_RATE_GOOD = 15  # >= 48 kHz
-SCORE_SAMPLE_RATE_MEDIUM = 10  # >= 44.1 kHz
-SCORE_SAMPLE_RATE_MIN = 5  # < 44.1 kHz
-
-# Size scoring: 1 point per 100MB, capped at 50 points
-SIZE_SCORE_DIVISOR = 100 * 1024 * 1024  # 100 MB
-SIZE_SCORE_MAX = 50
+def missing_audio_tools() -> list[str]:
+    """Return the names of missing external tools."""
+    missing: list[str] = []
+    for tool, package in (("fpcalc", "libchromaprint-tools"), ("ffprobe", "ffmpeg")):
+        try:
+            result = subprocess.run(
+                [tool, "-version"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            missing.append(f"{tool} ({package})")
+            continue
+        if result.returncode != 0:
+            missing.append(f"{tool} ({package})")
+    return missing
 
 
-def check_dependencies():
-    """Check if required external tools are available."""
-    missing = []
-
-    try:
-        subprocess.run(["fpcalc", "-version"], capture_output=True, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        missing.append("fpcalc (libchromaprint-tools)")
-
-    try:
-        subprocess.run(["ffprobe", "-version"], capture_output=True, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        missing.append("ffprobe (ffmpeg)")
-
+def ensure_audio_tools() -> None:
+    """Raise MissingToolsError with install hints when fpcalc or ffprobe is missing."""
+    missing = missing_audio_tools()
     if missing:
-        print("Error: Missing external dependencies.")
-        print(f"Required tools not found: {', '.join(missing)}")
-        print("\nPlease install them using your package manager:")
-        print("  sudo apt install libchromaprint-tools ffmpeg")
-        sys.exit(1)
+        raise MissingToolsError(missing)
 
 
-def get_fingerprint(filepath):
-    """Generate acoustic fingerprint using fpcalc."""
+def install_hint_text() -> str:
+    """Return plain install instructions for fpcalc and ffprobe."""
+    return (
+        "Install fpcalc (libchromaprint-tools) and ffprobe (ffmpeg):\n"
+        "  Debian/Ubuntu: sudo apt install libchromaprint-tools ffmpeg\n"
+        "  macOS: brew install chromaprint ffmpeg"
+    )
+
+
+def _run_tool(command: list[str], *, description: str) -> str:
     try:
         result = subprocess.run(
-            ["fpcalc", "-length", "120", "-raw", "-json", filepath],
+            command,
             capture_output=True,
             text=True,
-            check=True,
+            timeout=TOOL_TIMEOUT_SECONDS,
+            check=False,
         )
-        data = json.loads(result.stdout)
-        # Return fingerprint as a list of integers
-        return data.get("fingerprint", [])
-    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError):
-        return []
+    except FileNotFoundError as exc:
+        raise AudioProcessingError(f"{command[0]} is not installed.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise AudioProcessingError(f"{description} timed out.") from exc
+    except OSError as exc:
+        raise AudioProcessingError(f"{description} could not run: {exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()
+        summary = detail[-1][:300] if detail else f"exit code {result.returncode}"
+        raise AudioProcessingError(f"{description} failed: {summary}")
+    return result.stdout
 
 
-def get_audio_metadata(filepath):
-    """Extract audio metadata using ffprobe."""
+def fingerprint_file(path: str | Path) -> tuple[tuple[int, ...], float]:
+    """Return the raw chromaprint fingerprint and duration for a file.
+
+    Raises AudioProcessingError if fpcalc fails, returns invalid JSON or
+    returns an empty fingerprint.
+    """
+    output = _run_tool(
+        ["fpcalc", "-length", "120", "-raw", "-json", str(path)],
+        description="fpcalc",
+    )
     try:
-        result = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "quiet",
-                "-show_format",
-                "-show_streams",
-                "-select_streams",
-                "a:0",
-                "-of",
-                "json",
-                filepath,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        data = json.loads(result.stdout)
-        format_info = data.get("format", {})
-        audio_stream = data.get("streams", [{}])[0]
-
-        return {
-            "filename": format_info.get("filename", ""),
-            "duration": int(float(format_info.get("duration", 0))),
-            "bitrate": int(format_info.get("bit_rate", 0)),
-            "sample_rate": int(audio_stream.get("sample_rate", 0)),
-            "codec": audio_stream.get("codec_name", "unknown"),
-        }
-    except (
-        subprocess.CalledProcessError,
-        json.JSONDecodeError,
-        KeyError,
-        IndexError,
-        ValueError,
-    ):
-        return {
-            "filename": "",
-            "duration": 0,
-            "bitrate": 0,
-            "sample_rate": 0,
-            "codec": "unknown",
-        }
-
-
-def format_size(size):
-    """Format file size in human readable format."""
-    for unit in ["B", "KB", "MB", "GB"]:
-        if size < 1024.0:
-            return f"{size:.1f} {unit}"
-        size /= 1024.0
-    return f"{size:.1f} TB"
-
-
-def get_quality_score(ext, size, bitrate, sample_rate):
-    """Calculate quality score for audio files."""
-    score = 0
-
-    # Normalize extension (remove dot and convert to lowercase)
-    ext_normalized = ext.lower().lstrip(".")
-
-    # Format scoring (lossless gets bonus)
-    lossless_formats = {"flac", "wav", "aiff", "aif"}
-    if ext_normalized in lossless_formats:
-        score += SCORE_LOSSLESS
-    elif ext_normalized == "opus":
-        score += SCORE_OPUS
-    elif ext_normalized in {"m4a", "aac"}:
-        score += SCORE_AAC
-    elif ext_normalized == "mp3":
-        score += SCORE_MP3
-    elif ext_normalized == "ogg":
-        score += SCORE_OGG
+        payload = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise AudioProcessingError("fpcalc returned unreadable output.") from exc
+    raw = payload.get("fingerprint")
+    if isinstance(raw, list):
+        try:
+            values = tuple(int(value) for value in raw)
+        except (TypeError, ValueError) as exc:
+            raise AudioProcessingError("fpcalc returned an invalid fingerprint.") from exc
+    elif isinstance(raw, str):
+        try:
+            values = tuple(int(part) for part in raw.split(",") if part.strip())
+        except ValueError as exc:
+            raise AudioProcessingError("fpcalc returned an invalid fingerprint.") from exc
     else:
-        score += SCORE_OTHER
+        raise AudioProcessingError("fpcalc returned no fingerprint.")
+    if not values:
+        raise AudioProcessingError("fpcalc returned an empty fingerprint.")
+    try:
+        duration = float(payload.get("duration", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    return values, duration
 
-    # Bitrate scoring
-    if bitrate:
-        if bitrate >= 320000:
-            score += SCORE_BITRATE_HIGH
-        elif bitrate >= 256000:
-            score += SCORE_BITRATE_GOOD
-        elif bitrate >= 192000:
-            score += SCORE_BITRATE_MEDIUM
-        elif bitrate >= 128000:
-            score += SCORE_BITRATE_LOW
-        else:
-            score += SCORE_BITRATE_MIN
 
-    # Sample rate scoring
-    if sample_rate:
-        if sample_rate >= 96000:
-            score += SCORE_SAMPLE_RATE_HIGH
-        elif sample_rate >= 48000:
-            score += SCORE_SAMPLE_RATE_GOOD
-        elif sample_rate >= 44100:
-            score += SCORE_SAMPLE_RATE_MEDIUM
-        else:
-            score += SCORE_SAMPLE_RATE_MIN
+def _tag_value(tags: dict[str, object], *names: str) -> str:
+    lowered = {str(key).lower(): value for key, value in tags.items()}
+    for name in names:
+        value = lowered.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
 
-    # File size as last resort (larger is usually better)
-    # 1 point per 100MB, capped at 50 points
-    score += min(size / SIZE_SCORE_DIVISOR, SIZE_SCORE_MAX)
 
-    return score
+def _parse_float(value: object, default: float = 0.0) -> float:
+    if isinstance(value, (int, float, str)):
+        try:
+            return float(value)
+        except ValueError:
+            return default
+    return default
+
+
+def _parse_int(value: object, default: int = 0) -> int:
+    if isinstance(value, (int, float, str)):
+        try:
+            return int(float(value))
+        except ValueError:
+            return default
+    return default
+
+
+def probe_file(path: str | Path) -> AudioMetadata:
+    """Extract duration, format, bitrate, sample rate and tags with ffprobe.
+
+    Raises AudioProcessingError when ffprobe fails or finds no audio stream.
+    """
+    output = _run_tool(
+        [
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-show_format",
+            "-show_streams",
+            "-select_streams",
+            "a:0",
+            "-of",
+            "json",
+            str(path),
+        ],
+        description="ffprobe",
+    )
+    try:
+        payload = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise AudioProcessingError("ffprobe returned unreadable output.") from exc
+    raw_streams = payload.get("streams")
+    streams: list[object] = raw_streams if isinstance(raw_streams, list) else []
+    if not streams:
+        raise AudioProcessingError("ffprobe found no audio stream.")
+    first_stream = streams[0]
+    audio_stream: dict[str, object] = first_stream if isinstance(first_stream, dict) else {}
+    raw_format = payload.get("format")
+    format_info: dict[str, object] = raw_format if isinstance(raw_format, dict) else {}
+    raw_format_tags = format_info.get("tags")
+    format_tags: dict[str, object] = raw_format_tags if isinstance(raw_format_tags, dict) else {}
+    raw_stream_tags = audio_stream.get("tags")
+    stream_tags: dict[str, object] = raw_stream_tags if isinstance(raw_stream_tags, dict) else {}
+    merged_tags: dict[str, object] = {**stream_tags, **format_tags}
+
+    duration = _parse_float(format_info.get("duration"))
+    if duration <= 0:
+        duration = _parse_float(audio_stream.get("duration"))
+    bitrate = _parse_int(format_info.get("bit_rate"))
+    if bitrate <= 0:
+        bitrate = _parse_int(audio_stream.get("bit_rate"))
+    sample_rate = _parse_int(audio_stream.get("sample_rate"))
+    codec = str(audio_stream.get("codec_name") or "unknown")
+    filename = str(format_info.get("filename") or "")
+    if not filename:
+        filename = os.path.basename(str(path))
+    return AudioMetadata(
+        filename=filename,
+        duration=duration,
+        bitrate=bitrate,
+        sample_rate=sample_rate,
+        codec=codec,
+        title=_tag_value(merged_tags, "title"),
+        artist=_tag_value(merged_tags, "artist"),
+        album=_tag_value(merged_tags, "album"),
+    )

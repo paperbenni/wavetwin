@@ -1,56 +1,43 @@
-# Wavetwin development commands
+# Wave Twin development tasks
 
-# Clean build artifacts
-clean:
-	rm -rf dist/ build/ *.egg-info/
+set shell := ["bash", "-uc"]
 
-# Install locally in development mode
-install-local:
-	uv pip install -e .
+# Start the web interface on 127.0.0.1:8765
+web *args:
+    uv run wavetwin web {{args}}
 
-# Run the tool locally
-run:
-	uv run python -m wavetwin.cli
+# Start a local demo server without authentication using a scratch data folder
+demo:
+    uv run wavetwin web --no-auth --data-dir .wavetwin-demo-data
 
-# Test uvx command from git repo
-test-uvx:
-	uvx https://github.com/paperbenni/wavetwin.git --help
+# Run the test suite
+test *args:
+    uv run pytest {{args}}
 
-# Show git remote info
-git-info:
-	@echo "Git remote: $(shell git remote get-url origin 2>/dev/null || echo 'No remote set')"
-
-# View current version
-version:
-	uv version
-
-# Update README with correct git URL
-update-readme:
-	@echo "Updating README with correct git URL..."
-	@sed -i 's|uvx git@github.com:.*wavetwin.git|uvx git@github.com:paperbenni/wavetwin.git|' README.md
-
-# Format code with ruff
-format:
-	ruff format .
-
-# Lint code with ruff
+# Check formatting and lint
 lint:
-	ruff check .
+    uv run ruff check .
+    uv run ruff format --check .
 
-# Fix linting issues
-fix:
-	ruff check --fix .
+# Format the code
+format:
+    uv run ruff format .
 
-# Default target
-default:
-	@echo "Available commands:"
-	@echo "  clean         - Clean build artifacts"
-	@echo "  install-local - Install locally in dev mode"
-	@echo "  run           - Run locally"
-	@echo "  format        - Format code with ruff"
-	@echo "  lint          - Lint code with ruff"
-	@echo "  fix           - Fix linting issues with ruff"
-	@echo "  test-uvx      - Test uvx command from git repo"
-	@echo "  git-info      - Show git remote URL"
-	@echo "  version       - View current version"
-	@echo "  update-readme - Update README with git URL"
+# Type check with ty
+typecheck:
+    uv run ty check
+
+# Run all checks and tests
+check: lint typecheck test
+
+# Build the wheel and source distribution
+build:
+    uv build
+
+# Remove temporary build and tool artifacts
+clean:
+    rm -rf dist build *.egg-info .pytest_cache .ruff_cache .ty_cache .nicegui
+
+# Show legacy CLI help
+help:
+    uv run wavetwin --help

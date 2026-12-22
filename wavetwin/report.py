@@ -1,74 +1,105 @@
-import os
-import datetime
+"""Markdown report generation for legacy CLI scans."""
 
-from wavetwin.audio import format_size
+from __future__ import annotations
 
+from pathlib import Path
 
-def _calculate_savings(groups, best_finder_func):
-    """Calculate potential space savings from deduplication."""
-    saved_space = 0
-    processed_groups = []
-
-    for group in groups:
-        best = best_finder_func(group)
-        processed_groups.append((group, best))
-        for entry in group:
-            if entry != best:
-                saved_space += entry["data"][2]  # size is at index 2
-
-    return saved_space, processed_groups
+from wavetwin.domain import AnalysisResult, DuplicateGroup, Track, quality_breakdown
+from wavetwin.formatting import (
+    format_bitrate,
+    format_duration,
+    format_points,
+    format_sample_rate,
+    format_size,
+    format_timestamp,
+    utc_now_iso,
+)
 
 
-def _format_table_row(entry, is_best):
-    """Format a single row for the duplicate table."""
-    path, name, size, bitrate, dur = entry["data"]
-    ext = os.path.splitext(path)[1].upper().replace(".", "")
-    br_str = f"{int(bitrate / 1000)} kbps" if bitrate else "Unknown"
-    keep_mark = "✅" if is_best else "❌"
+def _cell(value: object) -> str:
+    return str(value).replace("|", "\\|").replace("\n", " ").strip()
 
-    return (
-        f"| {keep_mark} | "
-        f"**{name}** | "
-        f"{ext} | "
-        f"{br_str} | "
-        f"{format_size(size)} | "
-        f"{dur}s | "
-        f"`{path}` |\n"
+
+def _format_kind(track: Track) -> str:
+    suffix = Path(track.path).suffix.lstrip(".").upper()
+    return suffix or (track.codec.upper() if track.codec else "Unknown")
+
+
+def _write_group(lines: list[str], index: int, group: DuplicateGroup) -> None:
+    keeper = group.keeper()
+    breakdown = quality_breakdown(keeper)
+    title = keeper.title.strip() or keeper.filename
+    lines.append(f"## Group {index}: {title}")
+    lines.append("")
+    lines.append(f"- Group id: `{group.id}`")
+    lines.append(f"- Recommended keeper: `{keeper.path}`")
+    lines.append(
+        "- Quality score: "
+        f"{breakdown.total:.1f} ("
+        + ", ".join(
+            f"{component.label} +{format_points(component.points)}"
+            for component in breakdown.components
+        )
+        + ")"
     )
+    lines.append(f"- Reclaimable space: {format_size(group.reclaimable_bytes)}")
+    lines.append("")
+    lines.append(
+        "| Keep | Filename | Format | Bitrate | Sample rate | Size | Duration | Score | Path |"
+    )
+    lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    for track in group.tracks:
+        score = quality_breakdown(track).total
+        keep_mark = "Yes" if track.id == group.recommended_keeper_id else "No"
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    keep_mark,
+                    _cell(track.filename),
+                    _cell(_format_kind(track)),
+                    _cell(format_bitrate(track.bitrate)),
+                    _cell(format_sample_rate(track.sample_rate)),
+                    _cell(format_size(track.size)),
+                    _cell(format_duration(track.duration)),
+                    f"{score:.1f}",
+                    _cell(f"`{track.path}`"),
+                ]
+            )
+            + " |"
+        )
+    lines.append("")
 
 
-def _write_group_section(f, idx, group, best):
-    """Write the section for a single group of duplicates."""
-    f.write(f"## Group {idx}\n\n")
+def render_report(analysis: AnalysisResult, library_root: str | Path | None = None) -> str:
+    """Render a Markdown report for the current analysis."""
+    lines = [
+        "# Wave Twin duplicate report",
+        "",
+        f"Generated on: {format_timestamp(utc_now_iso())}",
+    ]
+    if library_root is not None:
+        lines.append(f"Library: `{library_root}`")
+    lines.append("")
+    total_reclaimable = sum(group.reclaimable_bytes for group in analysis.groups)
+    lines.append(f"Found {len(analysis.groups)} duplicate groups.")
+    lines.append(f"Potential space saving: {format_size(total_reclaimable)}")
+    lines.append("")
+    if not analysis.groups:
+        lines.append("No duplicate groups were found.")
+        lines.append("")
+    for index, group in enumerate(analysis.groups, start=1):
+        _write_group(lines, index, group)
+    return "\n".join(lines).rstrip() + "\n"
 
-    best_path = best["data"][0]
-    best_size = best["data"][2]
 
-    f.write(f"**Best Match:** `{best_path}`\n")
-    if "quality_score" in best:
-        f.write(f"**Score:** {best['quality_score']}\n")
-    f.write(f"**Quality:** {format_size(best_size)}\n\n")
-
-    # Write table header
-    f.write(f"| Keep | Filename | Format | Bitrate | Size | Duration | Path |\n")
-    f.write(f"| --- | --- | --- | --- | --- | --- | --- |\n")
-
-    # Write rows
-    for entry in group:
-        f.write(_format_table_row(entry, entry == best))
-
-    f.write("\n---\n\n")
-
-
-def generate_report(groups, report_file, best_finder_func):
-    """Generate HTML/Markdown report of duplicates."""
-    saved_space, processed_groups = _calculate_savings(groups, best_finder_func)
-
-    with open(report_file, "w") as f:
-        f.write("# Duplicate Audio Report\n")
-        f.write(f"Generated on: {datetime.datetime.now()}\n\n")
-        f.write(f"Found {len(groups)} groups of duplicates.\n")
-        f.write(f"Total potential space saving: {format_size(saved_space)}\n\n")
-
-        for idx, (group, best) in enumerate(processed_groups, 1):
-            _write_group_section(f, idx, group, best)
+def generate_report(
+    analysis: AnalysisResult,
+    report_file: str | Path,
+    library_root: str | Path | None = None,
+) -> Path:
+    """Write a Markdown report to report_file."""
+    destination = Path(report_file).expanduser()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(render_report(analysis, library_root), encoding="utf-8")
+    return destination
