@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from wavetwin.domain import (
+    FileChangedError,
     FileMissingError,
     FileSnapshot,
     InvalidLibraryRoot,
@@ -315,6 +316,68 @@ def snapshot_from_stat(
 def snapshot_identity(snapshot: FileSnapshot) -> FileIdentity:
     """Return the device, inode, size and nanosecond mtime of a snapshot."""
     return (snapshot.device, snapshot.inode, snapshot.size, snapshot.mtime_ns)
+
+
+def snapshot_from_fd(fd: int, display_path: str) -> FileSnapshot:
+    """Return a regular-file snapshot for an open file descriptor."""
+    try:
+        info = os.fstat(fd)
+    except OSError as exc:
+        raise PathSafetyError(
+            f"Cannot inspect open file {display_path}: {exc.strerror or exc}"
+        ) from exc
+    return snapshot_from_stat(display_path, info, display_path=display_path)
+
+
+@contextmanager
+def open_verified_file(
+    root: str | Path,
+    path: str | Path,
+    *,
+    expected_root: RootIdentity | None = None,
+) -> Generator[tuple[int, FileSnapshot]]:
+    """Open a regular non-symlink file beneath the verified library root.
+
+    The opened descriptor is the authoritative object for external audio tools.
+    Callers can stat it again before and after tool execution and compare the
+    library path with the returned snapshot before relying on the result.
+    """
+    root_path = Path(root)
+    relative = relative_path_for(root_path, path)
+    parts = validate_relative_path(relative)
+    display = str(root_path.joinpath(*parts))
+    with open_verified_root(root_path, expected_root) as (root_fd, _identity):
+        fd = open_regular_file_fd(root_fd, parts, display)
+        try:
+            yield fd, snapshot_from_fd(fd, display)
+        finally:
+            os.close(fd)
+
+
+def verify_open_file_unchanged(
+    fd: int, expected: FileSnapshot, display_path: str | None = None
+) -> FileSnapshot:
+    """Verify the open file descriptor still matches its captured identity."""
+    label = display_path or expected.path
+    current = snapshot_from_fd(fd, label)
+    if snapshot_identity(current) != snapshot_identity(expected):
+        raise FileChangedError(f"The file changed while it was being verified: {label}")
+    return current
+
+
+def verify_path_matches_snapshot(
+    root: str | Path,
+    path: str | Path,
+    expected: FileSnapshot,
+    *,
+    expected_root: RootIdentity | None = None,
+) -> FileSnapshot:
+    """Verify the pathname still resolves to the validated regular file."""
+    label = expected.path or str(path)
+    current = inspect_file_under_root(Path(root), path, expected_root=expected_root)
+    if snapshot_identity(current) != snapshot_identity(expected):
+        raise FileChangedError(f"The file changed while it was being verified: {label}")
+    return current
 
 
 def inspect_beneath_root_fd(root_fd: int, parts: Sequence[str], display_path: str) -> FileSnapshot:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 
 from tests.helpers import SeedSpec, seed_library
 from wavetwin.domain import (
+    AudioMetadata,
     DatabaseError,
     RestoreConflictError,
     RestoreError,
@@ -45,7 +47,36 @@ def seed_and_quarantine(
     }
     group = service.analysis().groups[0]
     plan = service.create_group_plan(group.id, ids["keeper.flac"])
-    result = service.confirm_plan(plan.token, plan.phrase)
+
+    def fake_probe(path: str | Path) -> AudioMetadata:
+        path_text = str(path)
+        if path_text.startswith("/proc/self/fd/"):
+            target = Path(os.readlink(path_text))
+        else:
+            target = Path(path_text)
+        relative = target.relative_to(service.root).as_posix()
+        if relative == "low/copy1.mp3":
+            return AudioMetadata(
+                filename="copy1.mp3",
+                duration=10.0,
+                bitrate=128_000,
+                sample_rate=44_100,
+                codec="mp3",
+                title="Copy One",
+                artist="Artist",
+                album="Album",
+            )
+        return AudioMetadata(
+            filename=target.name,
+            duration=10.0,
+            bitrate=128_000,
+            sample_rate=44_100,
+            codec="ogg",
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("wavetwin.library.probe_file", fake_probe)
+        result = service.confirm_plan(plan.token, plan.phrase)
     return manager, service, ids, result.batch_id, original
 
 

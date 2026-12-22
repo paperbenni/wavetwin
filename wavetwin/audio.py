@@ -4,12 +4,40 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from wavetwin.domain import AudioMetadata, AudioProcessingError, MissingToolsError
 
 TOOL_TIMEOUT_SECONDS = 300
+_PROC_FD_PATTERN = re.compile(r"^/(?:proc|dev)/self/fd/([0-9]+)$")
+_USE_PROC_FD = sys.platform.startswith("linux") and os.path.isdir("/proc/self/fd")
+
+
+def tool_input_path(fd: int, fallback_path: str | Path) -> str:
+    """Return an input path external tools can open for an already open file.
+
+    On Linux, /proc/self/fd is passed together with pass_fds so tools read the
+    validated open file description rather than resolving a pathname that could
+    be swapped by another process. Other platforms fall back to the pathname;
+    callers still verify the descriptor and pathname before and after tools run.
+    """
+    if _USE_PROC_FD:
+        return f"/proc/self/fd/{fd}"
+    return str(fallback_path)
+
+
+def _pass_fds_for_command(command: Sequence[str]) -> tuple[int, ...]:
+    """Return file descriptors referenced through /proc/self/fd in a command."""
+    descriptors: set[int] = set()
+    for argument in command:
+        match = _PROC_FD_PATTERN.fullmatch(argument)
+        if match is not None:
+            descriptors.add(int(match.group(1)))
+    return tuple(sorted(descriptors))
 
 
 def missing_audio_tools() -> list[str]:
@@ -49,14 +77,25 @@ def install_hint_text() -> str:
 
 
 def _run_tool(command: list[str], *, description: str) -> str:
+    pass_fds = _pass_fds_for_command(command) if os.name == "posix" else ()
     try:
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=TOOL_TIMEOUT_SECONDS,
-            check=False,
-        )
+        if pass_fds:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=TOOL_TIMEOUT_SECONDS,
+                check=False,
+                pass_fds=pass_fds,
+            )
+        else:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=TOOL_TIMEOUT_SECONDS,
+                check=False,
+            )
     except FileNotFoundError as exc:
         raise AudioProcessingError(f"{command[0]} is not installed.") from exc
     except subprocess.TimeoutExpired as exc:

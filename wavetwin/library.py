@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wavetwin.audio import fingerprint_file, probe_file
+from wavetwin.audio import fingerprint_file, probe_file, tool_input_path
 from wavetwin.database import Database
 from wavetwin.domain import (
     PLAN_TTL_SECONDS,
@@ -56,12 +56,15 @@ from wavetwin.paths import (
     FileIdentity,
     RootIdentity,
     inspect_file_under_root,
+    open_verified_file,
     relative_path_for,
     resolve_library_root,
     safe_target_under,
     snapshot_identity,
     validate_relative_path,
     verify_library_root,
+    verify_open_file_unchanged,
+    verify_path_matches_snapshot,
 )
 from wavetwin.scanner import (
     ACTIVE_SCAN_PHASES,
@@ -434,34 +437,39 @@ class LibraryService:
 
     def start_scan(self) -> None:
         """Start a background scan. Raises ScanInProgressError if one runs."""
-        with self._lock:
-            if self._forgotten:
-                raise LibraryError("This library has been forgotten.")
-            if self._mutation_active:
-                raise ScanInProgressError(
-                    "Another library operation is running. Wait for it to finish first."
-                )
         with self._operation_lock:
             with self._lock:
                 if self._forgotten:
                     raise LibraryError("This library has been forgotten.")
+                if self._mutation_active:
+                    raise ScanInProgressError(
+                        "Another library operation is running. Wait for it to finish first."
+                    )
                 if self._scan_active:
                     raise ScanInProgressError("A scan is already running for this library.")
-            try:
-                self._verify_root()
-            except PathSafetyError as exc:
-                raise LibraryError(str(exc)) from exc
-            with self._lock:
                 self._scan_active = True
-                self._scan_progress = ScanProgress(phase="discovering", updated_at=time.time())
-                self._scan_warnings = ()
-                self._scan_thread = threading.Thread(
-                    target=self._run_scan,
-                    name=f"wavetwin-scan-{self.library_id}",
-                    daemon=True,
-                )
-                thread = self._scan_thread
-            thread.start()
+            try:
+                try:
+                    self._verify_root()
+                except PathSafetyError as exc:
+                    raise LibraryError(str(exc)) from exc
+                with self._lock:
+                    if self._forgotten:
+                        raise LibraryError("This library has been forgotten.")
+                    self._scan_progress = ScanProgress(phase="discovering", updated_at=time.time())
+                    self._scan_warnings = ()
+                    self._scan_thread = threading.Thread(
+                        target=self._run_scan,
+                        name=f"wavetwin-scan-{self.library_id}",
+                        daemon=True,
+                    )
+                    thread = self._scan_thread
+                thread.start()
+            except BaseException:
+                with self._lock:
+                    self._scan_active = False
+                    self._scan_thread = None
+                raise
 
     def wait_for_scan(self, timeout: float = 300.0) -> None:
         """Wait until the active scan thread finishes."""
@@ -513,12 +521,6 @@ class LibraryService:
                 root_identity=self._root_identity,
             )
         except BaseException as exc:
-            if not isinstance(exc, Exception):
-                with self._lock:
-                    self._scan_active = False
-                    self._scan_thread = None
-                raise
-            log.warning("Scan failed for library %s: %s", self.library_id, exc)
             message = str(exc) or type(exc).__name__
             with self._lock:
                 self._scan_active = False
@@ -527,6 +529,9 @@ class LibraryService:
                     phase="failed", message=message, updated_at=time.time()
                 )
                 self._analysis_cache = None
+            if not isinstance(exc, Exception):
+                raise
+            log.warning("Scan failed for library %s: %s", self.library_id, exc)
             refreshed: AnalysisResult | None = None
             try:
                 refreshed = analyze_database(self.db)
@@ -1000,93 +1005,154 @@ class LibraryService:
     ) -> list[_VerifiedGroup]:
         verified_groups: list[_VerifiedGroup] = []
         for plan_group, keeper, removal_work in work:
-            keeper_path = Path(keeper.path)
             try:
-                keeper_initial = inspect_file_under_root(
+                with open_verified_file(
                     self.root, keeper.path, expected_root=self._root_identity
-                )
+                ) as (keeper_fd, keeper_initial):
+                    if (
+                        keeper_initial.size != plan_group.keeper_size
+                        or keeper_initial.mtime != plan_group.keeper_mtime
+                    ):
+                        raise ConfirmRejectedError(
+                            "The keeper file changed while it was being verified. "
+                            "No files were moved."
+                        )
+                    keeper_tool_path = tool_input_path(keeper_fd, keeper.path)
+                    try:
+                        keeper_fingerprint, keeper_duration = fingerprint_file(keeper_tool_path)
+                    except AudioProcessingError as exc:
+                        raise ConfirmRejectedError(
+                            f"Could not verify the keeper file {keeper.path}: {exc}. "
+                            "No files were moved."
+                        ) from exc
+                    try:
+                        verify_open_file_unchanged(keeper_fd, keeper_initial, keeper.path)
+                        keeper_after = verify_path_matches_snapshot(
+                            self.root,
+                            keeper.path,
+                            keeper_initial,
+                            expected_root=self._root_identity,
+                        )
+                    except PathSafetyError as exc:
+                        raise ConfirmRejectedError(
+                            "The keeper file changed while it was being verified. "
+                            "No files were moved."
+                        ) from exc
+                    if snapshot_identity(keeper_after) != snapshot_identity(keeper_initial):
+                        raise ConfirmRejectedError(
+                            "The keeper file changed while it was being verified. "
+                            "No files were moved."
+                        )
+                    verified_removals: list[_VerifiedRemoval] = []
+                    for snapshot, track, initial_snapshot in removal_work:
+                        try:
+                            with open_verified_file(
+                                self.root,
+                                snapshot.path,
+                                expected_root=self._root_identity,
+                            ) as (fd, opened_snapshot):
+                                if snapshot_identity(opened_snapshot) != snapshot_identity(
+                                    initial_snapshot
+                                ):
+                                    raise ConfirmRejectedError(
+                                        "The file changed while it was being verified: "
+                                        f"{snapshot.path}. No files were moved."
+                                    )
+                                tool_path = tool_input_path(fd, snapshot.path)
+                                try:
+                                    removal_fingerprint, removal_fpcalc_duration = fingerprint_file(
+                                        tool_path
+                                    )
+                                except AudioProcessingError as exc:
+                                    raise ConfirmRejectedError(
+                                        f"Could not verify {snapshot.path}: {exc}. "
+                                        "No files were moved."
+                                    ) from exc
+                                try:
+                                    verify_open_file_unchanged(fd, opened_snapshot, snapshot.path)
+                                    verify_path_matches_snapshot(
+                                        self.root,
+                                        snapshot.path,
+                                        opened_snapshot,
+                                        expected_root=self._root_identity,
+                                    )
+                                except PathSafetyError as exc:
+                                    raise ConfirmRejectedError(
+                                        f"The file changed while it was being verified: "
+                                        f"{snapshot.path}. No files were moved."
+                                    ) from exc
+                                metadata: AudioMetadata | None
+                                try:
+                                    metadata = probe_file(tool_path)
+                                except AudioProcessingError:
+                                    metadata = None
+                                try:
+                                    verify_open_file_unchanged(fd, opened_snapshot, snapshot.path)
+                                    after_snapshot = verify_path_matches_snapshot(
+                                        self.root,
+                                        snapshot.path,
+                                        opened_snapshot,
+                                        expected_root=self._root_identity,
+                                    )
+                                except PathSafetyError as exc:
+                                    raise ConfirmRejectedError(
+                                        f"The file changed while it was being verified: "
+                                        f"{snapshot.path}. No files were moved."
+                                    ) from exc
+                                if snapshot_identity(after_snapshot) != snapshot_identity(
+                                    opened_snapshot
+                                ):
+                                    raise ConfirmRejectedError(
+                                        f"The file changed while it was being verified: "
+                                        f"{snapshot.path}. No files were moved."
+                                    )
+                                if not fingerprints_direct_match(
+                                    keeper_fingerprint,
+                                    keeper_duration,
+                                    removal_fingerprint,
+                                    removal_fpcalc_duration,
+                                ):
+                                    raise ConfirmRejectedError(
+                                        f"Fresh fingerprint check failed: {snapshot.path} "
+                                        "no longer directly matches the keeper. "
+                                        "No files were moved."
+                                    )
+                                verified_removals.append(
+                                    _VerifiedRemoval(
+                                        snapshot=snapshot,
+                                        track=track,
+                                        fingerprint=removal_fingerprint,
+                                        fpcalc_duration=removal_fpcalc_duration,
+                                        metadata=metadata,
+                                        file_snapshot=after_snapshot,
+                                    )
+                                )
+                        except PathSafetyError as exc:
+                            raise ConfirmRejectedError(
+                                f"A file cannot be verified: {exc}. No files were moved."
+                            ) from exc
+                    try:
+                        verify_open_file_unchanged(keeper_fd, keeper_initial, keeper.path)
+                        keeper_final = verify_path_matches_snapshot(
+                            self.root,
+                            keeper.path,
+                            keeper_initial,
+                            expected_root=self._root_identity,
+                        )
+                    except PathSafetyError as exc:
+                        raise ConfirmRejectedError(
+                            "The keeper file changed while its copies were verified. "
+                            "No files were moved."
+                        ) from exc
+                    if snapshot_identity(keeper_final) != snapshot_identity(keeper_initial):
+                        raise ConfirmRejectedError(
+                            "The keeper file changed while its copies were verified. "
+                            "No files were moved."
+                        )
             except PathSafetyError as exc:
                 raise ConfirmRejectedError(
                     f"The keeper file cannot be verified: {exc}. No files were moved."
                 ) from exc
-            try:
-                keeper_fingerprint, keeper_duration = fingerprint_file(keeper_path)
-            except AudioProcessingError as exc:
-                raise ConfirmRejectedError(
-                    f"Could not verify the keeper file {keeper.path}: {exc}. No files were moved."
-                ) from exc
-            try:
-                keeper_after = inspect_file_under_root(
-                    self.root, keeper.path, expected_root=self._root_identity
-                )
-            except PathSafetyError as exc:
-                raise ConfirmRejectedError(
-                    f"The keeper file cannot be verified: {exc}. No files were moved."
-                ) from exc
-            if snapshot_identity(keeper_after) != snapshot_identity(keeper_initial):
-                raise ConfirmRejectedError(
-                    "The keeper file changed while it was being verified. No files were moved."
-                )
-            verified_removals: list[_VerifiedRemoval] = []
-            for snapshot, track, initial_snapshot in removal_work:
-                try:
-                    removal_fingerprint, removal_fpcalc_duration = fingerprint_file(
-                        Path(snapshot.path)
-                    )
-                except AudioProcessingError as exc:
-                    raise ConfirmRejectedError(
-                        f"Could not verify {snapshot.path}: {exc}. No files were moved."
-                    ) from exc
-                metadata: AudioMetadata | None
-                try:
-                    metadata = probe_file(Path(snapshot.path))
-                except AudioProcessingError:
-                    metadata = None
-                try:
-                    after_snapshot = inspect_file_under_root(
-                        self.root, snapshot.path, expected_root=self._root_identity
-                    )
-                except PathSafetyError as exc:
-                    raise ConfirmRejectedError(
-                        f"A file cannot be verified: {exc}. No files were moved."
-                    ) from exc
-                if snapshot_identity(after_snapshot) != snapshot_identity(initial_snapshot):
-                    raise ConfirmRejectedError(
-                        f"The file changed while it was being verified: {snapshot.path}. "
-                        "No files were moved."
-                    )
-                if not fingerprints_direct_match(
-                    keeper_fingerprint,
-                    keeper_duration,
-                    removal_fingerprint,
-                    removal_fpcalc_duration,
-                ):
-                    raise ConfirmRejectedError(
-                        f"Fresh fingerprint check failed: {snapshot.path} no longer "
-                        "directly matches the keeper. No files were moved."
-                    )
-                verified_removals.append(
-                    _VerifiedRemoval(
-                        snapshot=snapshot,
-                        track=track,
-                        fingerprint=removal_fingerprint,
-                        fpcalc_duration=removal_fpcalc_duration,
-                        metadata=metadata,
-                        file_snapshot=after_snapshot,
-                    )
-                )
-            try:
-                keeper_final = inspect_file_under_root(
-                    self.root, keeper.path, expected_root=self._root_identity
-                )
-            except PathSafetyError as exc:
-                raise ConfirmRejectedError(
-                    f"The keeper file cannot be verified: {exc}. No files were moved."
-                ) from exc
-            if snapshot_identity(keeper_final) != snapshot_identity(keeper_initial):
-                raise ConfirmRejectedError(
-                    "The keeper file changed while its copies were verified. No files were moved."
-                )
             verified_groups.append(
                 _VerifiedGroup(
                     plan_group=plan_group,
@@ -1116,16 +1182,13 @@ class LibraryService:
                     raise PlanUnavailableError(
                         "This removal review has expired. No files were moved."
                     )
-                scanning = self._scan_active
-                forgotten = self._forgotten
-            if forgotten:
-                raise LibraryError("This library has been forgotten.")
-            if scanning:
-                raise ConfirmRejectedError(
-                    "A scan is running. Wait for it to finish, then create a new "
-                    "removal review. No files were moved."
-                )
-            with self._lock:
+                if self._forgotten:
+                    raise LibraryError("This library has been forgotten.")
+                if self._scan_active:
+                    raise ConfirmRejectedError(
+                        "A scan is running. Wait for it to finish, then create a new "
+                        "removal review. No files were moved."
+                    )
                 self._mutation_active = True
             try:
                 if typed_phrase != plan.phrase:
@@ -1202,6 +1265,7 @@ class LibraryService:
                                 album=(
                                     metadata.album if metadata is not None else removal.track.album
                                 ),
+                                metadata_fresh=metadata is not None,
                             )
                         )
                         expected_files[relative] = snapshot_identity(removal.file_snapshot)
@@ -1254,15 +1318,36 @@ class LibraryService:
                             )
                     self.db.record_trash_batch(batch)
 
-                quarantine_batch(
-                    self.root,
-                    batch_id,
-                    entries,
-                    manifest,
-                    commit_removals,
-                    expected_root=self._root_identity,
-                    expected_files=expected_files,
-                )
+                def removals_committed() -> bool:
+                    recorded = self.db.get_trash_batch(batch.batch_id)
+                    if recorded is None or recorded.state != "quarantined":
+                        return False
+                    if sorted(entry.relative_path for entry in recorded.entries) != sorted(
+                        entry.relative_path for entry in entries
+                    ):
+                        return False
+                    if sorted(entry.original_track_id for entry in recorded.entries) != sorted(
+                        entry.original_track_id for entry in entries
+                    ):
+                        return False
+                    return all(
+                        self.db.get_track(entry.original_track_id) is None for entry in entries
+                    )
+
+                try:
+                    quarantine_batch(
+                        self.root,
+                        batch_id,
+                        entries,
+                        manifest,
+                        commit_removals,
+                        expected_root=self._root_identity,
+                        expected_files=expected_files,
+                        verify_commit=removals_committed,
+                    )
+                except BaseException:
+                    self._invalidate_cache()
+                    raise
             finally:
                 with self._lock:
                     self._mutation_active = False
@@ -1315,18 +1400,41 @@ class LibraryService:
                     f"A track with this path is already in the library: {existing}"
                 )
             restored_at = utc_now_iso()
-            try:
-                restore_batch_files(
-                    self.root,
-                    batch,
-                    lambda: self.db.mark_batch_restored(batch.batch_id, batch.entries, restored_at),
-                    extra_conflicts=path_conflicts,
-                    expected_root=self._root_identity,
+
+            def restore_recorded() -> bool:
+                recorded = self.db.get_trash_batch(batch.batch_id)
+                if recorded is None or recorded.state != "restored":
+                    return False
+                if sorted(entry.relative_path for entry in recorded.entries) != sorted(
+                    entry.relative_path for entry in batch.entries
+                ):
+                    return False
+                existing = set(
+                    self.db.paths_existing_in_tracks(
+                        [entry.original_path for entry in batch.entries]
+                    )
                 )
-            except PathSafetyError as exc:
-                raise RestoreError(
-                    f"The library folder is not safe to restore into: {exc}"
-                ) from exc
+                return existing == {entry.original_path for entry in batch.entries}
+
+            try:
+                try:
+                    restore_batch_files(
+                        self.root,
+                        batch,
+                        lambda: self.db.mark_batch_restored(
+                            batch.batch_id, batch.entries, restored_at
+                        ),
+                        extra_conflicts=path_conflicts,
+                        expected_root=self._root_identity,
+                        verify_commit=restore_recorded,
+                    )
+                except PathSafetyError as exc:
+                    raise RestoreError(
+                        f"The library folder is not safe to restore into: {exc}"
+                    ) from exc
+            except BaseException:
+                self._invalidate_cache()
+                raise
             self._refresh_analysis_after_commit()
             return RestoreResult(
                 batch_id=batch.batch_id,

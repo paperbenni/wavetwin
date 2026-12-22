@@ -149,6 +149,7 @@ class _LibraryViewData:
     failed: tuple[Track, ...]
     track_count: int
     warnings: tuple[str, ...]
+    reconcile_warnings: tuple[str, ...]
     eligibility: BulkEligibility | None
     error: str | None
 
@@ -619,7 +620,9 @@ def _progress_active(progress: ScanProgress, scanning: bool) -> bool:
 
 
 def _load_library_view(service: LibraryService) -> _LibraryViewData:
+    reconcile_warnings: tuple[str, ...] = ()
     try:
+        reconcile_warnings = service.reconcile_warnings()
         scanning = service.is_scanning()
         progress = service.scan_progress()
         if _progress_active(progress, scanning):
@@ -630,6 +633,7 @@ def _load_library_view(service: LibraryService) -> _LibraryViewData:
                 failed=(),
                 track_count=0,
                 warnings=(),
+                reconcile_warnings=reconcile_warnings,
                 eligibility=None,
                 error=None,
             )
@@ -645,6 +649,7 @@ def _load_library_view(service: LibraryService) -> _LibraryViewData:
             failed=failed,
             track_count=track_count,
             warnings=warnings,
+            reconcile_warnings=reconcile_warnings,
             eligibility=eligibility,
             error=None,
         )
@@ -660,6 +665,7 @@ def _load_library_view(service: LibraryService) -> _LibraryViewData:
             failed=(),
             track_count=0,
             warnings=(),
+            reconcile_warnings=reconcile_warnings,
             eligibility=None,
             error=str(exc),
         )
@@ -677,7 +683,8 @@ def _load_library_page_data(
             batch = None
         if batch is not None:
             removal_exists = True
-            removed_count = len(batch.entries)
+            if batch.state == "quarantined":
+                removed_count = len(batch.entries)
     return _LibraryPageData(
         view=_load_library_view(service),
         removed_count=removed_count,
@@ -729,6 +736,10 @@ def _render_library_body(service: LibraryService, data: _LibraryViewData) -> Non
     if warnings:
         with ui.expansion(f"Folder warnings ({len(warnings)})").classes("w-full"):
             for warning in warnings:
+                ui.label(warning).classes("text-sm break-words")
+    if data.reconcile_warnings:
+        with ui.expansion(f"Recovery warnings ({len(data.reconcile_warnings)})").classes("w-full"):
+            for warning in data.reconcile_warnings:
                 ui.label(warning).classes("text-sm break-words")
 
     if not analysis.groups:

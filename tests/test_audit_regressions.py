@@ -726,7 +726,21 @@ def test_move_path_never_replaces_existing_destination(tmp_path: Path) -> None:
 # Finding 6 -----------------------------------------------------------------
 
 
-def test_false_positive_pairs_survive_quarantine_and_restore(tmp_path: Path, fake_fpcalc) -> None:
+def test_false_positive_pairs_survive_quarantine_and_restore(
+    tmp_path: Path, fake_fpcalc, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wavetwin.domain import AudioMetadata
+
+    monkeypatch.setattr(
+        "wavetwin.library.probe_file",
+        lambda path: AudioMetadata(
+            filename=Path(path).name,
+            duration=10.0,
+            bitrate=128_000,
+            sample_rate=44_100,
+            codec="mp3",
+        ),
+    )
     _manager, service, ids = make_library(
         tmp_path,
         [

@@ -85,19 +85,18 @@ _SCHEMA_STATEMENTS = (
         title TEXT NOT NULL DEFAULT '',
         artist TEXT NOT NULL DEFAULT '',
         album TEXT NOT NULL DEFAULT '',
+        metadata_fresh INTEGER NOT NULL DEFAULT 0,
         UNIQUE (batch_id, relative_path)
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS archived_false_positives (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        batch_id TEXT NOT NULL REFERENCES trash_batches(batch_id) ON DELETE CASCADE,
         track_a INTEGER NOT NULL,
         track_b INTEGER NOT NULL,
         path_a TEXT NOT NULL,
         path_b TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        UNIQUE (batch_id, track_a, track_b)
+        PRIMARY KEY (track_a, track_b)
     )
     """,
     """
@@ -213,6 +212,7 @@ def _row_to_trash_entry(row: sqlite3.Row) -> TrashEntry:
         title=str(row["title"] or ""),
         artist=str(row["artist"] or ""),
         album=str(row["album"] or ""),
+        metadata_fresh=bool(row["metadata_fresh"]),
     )
 
 
@@ -269,6 +269,8 @@ class Database:
                     )
                     self._migrate_fingerprint_mode(connection)
                     self._migrate_fingerprints(connection)
+                    self._migrate_trash_entries(connection)
+                    self._migrate_archived_false_positives(connection)
                     connection.execute(
                         "INSERT INTO meta (key, value) VALUES ('schema_version', ?) "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -314,6 +316,53 @@ class Database:
                     "UPDATE tracks SET processed = 0, fingerprint = '', error = NULL WHERE id = ?",
                     (row["id"],),
                 )
+
+    @staticmethod
+    def _migrate_trash_entries(connection: sqlite3.Connection) -> None:
+        """Add metadata freshness tracking to older quarantine entry tables."""
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(trash_entries)").fetchall()
+        }
+        if "metadata_fresh" not in columns:
+            connection.execute(
+                "ALTER TABLE trash_entries ADD COLUMN metadata_fresh INTEGER NOT NULL DEFAULT 0"
+            )
+
+    @staticmethod
+    def _migrate_archived_false_positives(connection: sqlite3.Connection) -> None:
+        """Move batch-owned FP archives to batch-independent pair storage."""
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(archived_false_positives)").fetchall()
+        }
+        if not columns or "batch_id" not in columns:
+            return
+        connection.execute(
+            "ALTER TABLE archived_false_positives RENAME TO archived_false_positives_legacy"
+        )
+        connection.execute(
+            """
+            CREATE TABLE archived_false_positives (
+                track_a INTEGER NOT NULL,
+                track_b INTEGER NOT NULL,
+                path_a TEXT NOT NULL,
+                path_b TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (track_a, track_b)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO archived_false_positives
+                (track_a, track_b, path_a, path_b, created_at)
+            SELECT track_a, track_b, path_a, path_b, created_at
+            FROM archived_false_positives_legacy
+            ORDER BY id
+            """
+        )
+        connection.execute("DROP TABLE archived_false_positives_legacy")
 
     def _tracks_by_ids_conn(
         self, connection: sqlite3.Connection, track_ids: Iterable[int]
@@ -553,7 +602,26 @@ class Database:
                     "DELETE FROM false_positives WHERE track_a = ? AND track_b = ?",
                     (first, second),
                 )
-                return cursor.rowcount > 0
+                removed = cursor.rowcount > 0
+                if removed:
+                    connection.execute(
+                        "DELETE FROM archived_false_positives "
+                        "WHERE (track_a = ? AND track_b = ?) OR (track_a = ? AND track_b = ?)",
+                        (first, second, second, first),
+                    )
+                    rows = connection.execute(
+                        "SELECT id, path FROM tracks WHERE id IN (?, ?)", (first, second)
+                    ).fetchall()
+                    paths = {int(row["id"]): str(row["path"]) for row in rows}
+                    path_a = paths.get(first)
+                    path_b = paths.get(second)
+                    if path_a is not None and path_b is not None:
+                        connection.execute(
+                            "DELETE FROM archived_false_positives "
+                            "WHERE (path_a = ? AND path_b = ?) OR (path_a = ? AND path_b = ?)",
+                            (path_a, path_b, path_b, path_a),
+                        )
+                return removed
         except sqlite3.Error as exc:
             raise DatabaseError(f"Could not remove false positive: {exc}") from exc
 
@@ -663,10 +731,10 @@ class Database:
                     connection.execute(
                         """
                         INSERT OR IGNORE INTO archived_false_positives
-                            (batch_id, track_a, track_b, path_a, path_b, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                            (track_a, track_b, path_a, path_b, created_at)
+                        VALUES (?, ?, ?, ?, ?)
                         """,
-                        (batch.batch_id, track_a, track_b, path_a, path_b, created_at),
+                        (track_a, track_b, path_a, path_b, created_at),
                     )
                 for entry in batch.entries:
                     connection.execute(
@@ -674,8 +742,8 @@ class Database:
                         INSERT INTO trash_entries
                             (batch_id, original_track_id, original_path, relative_path,
                              filename, size, mtime, duration, fingerprint, bitrate,
-                             sample_rate, codec, title, artist, album)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             sample_rate, codec, title, artist, album, metadata_fresh)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             entry.batch_id,
@@ -693,6 +761,7 @@ class Database:
                             entry.title,
                             entry.artist,
                             entry.album,
+                            1 if entry.metadata_fresh else 0,
                         ),
                     )
         except sqlite3.Error as exc:
@@ -786,7 +855,8 @@ class Database:
                     id_taken = connection.execute(
                         "SELECT 1 FROM tracks WHERE id = ?", (entry.original_track_id,)
                     ).fetchone()
-                    has_fresh_fingerprint = bool(entry.fingerprint)
+                    has_fingerprint = bool(entry.fingerprint)
+                    freshly_processed = has_fingerprint and bool(entry.metadata_fresh)
                     columns = (
                         "id, path, filename, size, mtime, duration, fingerprint, bitrate, "
                         "sample_rate, codec, processed, error, title, artist, album"
@@ -809,7 +879,7 @@ class Database:
                             entry.bitrate,
                             entry.sample_rate,
                             entry.codec,
-                            1 if has_fresh_fingerprint else 0,
+                            1 if freshly_processed else 0,
                             None,
                             entry.title,
                             entry.artist,
@@ -825,7 +895,7 @@ class Database:
                     restored_endpoints[entry.original_track_id] = (
                         new_id,
                         entry.original_path,
-                        has_fresh_fingerprint,
+                        has_fingerprint,
                     )
 
                 def live_endpoint(original_id: int, path: str) -> int | None:
@@ -834,21 +904,24 @@ class Database:
                         new_id, restored_path, valid = restored
                         return new_id if valid and restored_path == path else None
                     row = connection.execute(
-                        "SELECT id, path, processed, fingerprint FROM tracks WHERE id = ?",
-                        (original_id,),
+                        "SELECT id, fingerprint FROM tracks WHERE path = ?", (path,)
                     ).fetchone()
-                    if row is None or str(row["path"]) != path or int(row["processed"]) != 1:
-                        return None
+                    if row is None:
+                        row = connection.execute(
+                            "SELECT id, path, fingerprint FROM tracks WHERE id = ?",
+                            (original_id,),
+                        ).fetchone()
+                        if row is None or str(row["path"]) != path:
+                            return None
                     try:
                         valid = bool(parse_fingerprint_text(str(row["fingerprint"])))
                     except ValueError:
                         valid = False
-                    return original_id if valid else None
+                    return int(row["id"]) if valid else None
 
                 archived = connection.execute(
                     "SELECT track_a, track_b, path_a, path_b, created_at "
-                    "FROM archived_false_positives WHERE batch_id = ?",
-                    (batch_id,),
+                    "FROM archived_false_positives ORDER BY track_a, track_b"
                 ).fetchall()
                 for row in archived:
                     first = live_endpoint(int(row["track_a"]), str(row["path_a"]))
@@ -861,9 +934,6 @@ class Database:
                         "VALUES (?, ?, ?)",
                         (pair[0], pair[1], str(row["created_at"])),
                     )
-                connection.execute(
-                    "DELETE FROM archived_false_positives WHERE batch_id = ?", (batch_id,)
-                )
                 cursor = connection.execute(
                     "UPDATE trash_batches SET state = 'restored', restored_at = ? "
                     "WHERE batch_id = ? AND state = 'quarantined'",

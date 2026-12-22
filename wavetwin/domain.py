@@ -315,6 +315,7 @@ class TrashEntry:
     title: str
     artist: str
     album: str
+    metadata_fresh: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -13,7 +13,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Literal
 
-from wavetwin.audio import fingerprint_file, probe_file
+from wavetwin.audio import fingerprint_file, probe_file, tool_input_path
 from wavetwin.database import Database
 from wavetwin.domain import (
     AUDIO_EXTENSIONS,
@@ -36,9 +36,11 @@ from wavetwin.domain import (
 )
 from wavetwin.paths import (
     RootIdentity,
-    inspect_file_under_root,
+    open_verified_file,
     snapshot_identity,
     verify_library_root,
+    verify_open_file_unchanged,
+    verify_path_matches_snapshot,
 )
 from wavetwin.similarity import fingerprint_similarity
 
@@ -144,32 +146,40 @@ def process_track(
     identity, size and mtime are checked before and after external tools run.
     """
     try:
-        snapshot = inspect_file_under_root(root, track.path, expected_root=root_identity)
-        if snapshot.size != track.size or snapshot.mtime != track.mtime:
-            raise AudioProcessingError(
-                "The file changed while it was being scanned; it will be retried next scan."
+        with open_verified_file(root, track.path, expected_root=root_identity) as (
+            fd,
+            snapshot,
+        ):
+            if snapshot.size != track.size or snapshot.mtime != track.mtime:
+                raise AudioProcessingError(
+                    "The file changed while it was being scanned; it will be retried next scan."
+                )
+            tool_path = tool_input_path(fd, track.path)
+            fingerprint, fpcalc_duration = fingerprint_file(tool_path)
+            verify_open_file_unchanged(fd, snapshot, track.path)
+            verify_path_matches_snapshot(root, track.path, snapshot, expected_root=root_identity)
+            metadata = probe_file(tool_path)
+            verify_open_file_unchanged(fd, snapshot, track.path)
+            after_snapshot = verify_path_matches_snapshot(
+                root, track.path, snapshot, expected_root=root_identity
             )
-        before = snapshot_identity(snapshot)
-        fingerprint, fpcalc_duration = fingerprint_file(track.path)
-        metadata = probe_file(track.path)
-        after_snapshot = inspect_file_under_root(root, track.path, expected_root=root_identity)
-        if snapshot_identity(after_snapshot) != before:
-            raise AudioProcessingError(
-                "The file changed while it was being scanned; it will be retried next scan."
+            if snapshot_identity(after_snapshot) != snapshot_identity(snapshot):
+                raise AudioProcessingError(
+                    "The file changed while it was being scanned; it will be retried next scan."
+                )
+            duration = metadata.duration if metadata.duration > 0 else fpcalc_duration
+            db.mark_track_processed(
+                track.id,
+                fingerprint=fingerprint,
+                filename=track.filename,
+                duration=duration,
+                bitrate=metadata.bitrate,
+                sample_rate=metadata.sample_rate,
+                codec=metadata.codec,
+                title=metadata.title,
+                artist=metadata.artist,
+                album=metadata.album,
             )
-        duration = metadata.duration if metadata.duration > 0 else fpcalc_duration
-        db.mark_track_processed(
-            track.id,
-            fingerprint=fingerprint,
-            filename=track.filename,
-            duration=duration,
-            bitrate=metadata.bitrate,
-            sample_rate=metadata.sample_rate,
-            codec=metadata.codec,
-            title=metadata.title,
-            artist=metadata.artist,
-            album=metadata.album,
-        )
         return None
     except (AudioProcessingError, PathSafetyError) as exc:
         message = str(exc)

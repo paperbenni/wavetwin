@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -188,6 +189,60 @@ def auth_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, Any
     )
     connection.commit()
     connection.close()
+    broken_service, broken_ids = seed_library(
+        manager,
+        tmp / "broken-music",
+        [SeedSpec("broken.flac", MAIN_FP, bitrate=320_000, sample_rate=96_000)],
+    )
+    broken_batch = "20261222T000000Z-broken01"
+    broken_dir = broken_service.root / ".wavetwin" / "trash" / broken_batch
+    broken_dir.mkdir(parents=True)
+    broken_target = broken_service.root / "broken.flac"
+    forged_file = broken_dir / "broken.flac"
+    forged_file.write_bytes(b"forged pending file")
+    forged_info = os.lstat(forged_file)
+    broken_manifest = {
+        "version": 2,
+        "state": "pending_quarantine",
+        "batch_id": broken_batch,
+        "created_at": "2026-12-22T00:00:00+00:00",
+        "library_root": str(broken_service.root),
+        "keepers": [],
+        "entries": [
+            {
+                "track_id": broken_ids["broken.flac"],
+                "original_path": str(broken_target),
+                "relative_path": "broken.flac",
+                "filename": "broken.flac",
+                "size": forged_info.st_size,
+                "mtime": forged_info.st_mtime,
+                "duration": 10.0,
+                "fingerprint": list(MAIN_FP),
+                "bitrate": 0,
+                "sample_rate": 0,
+                "codec": "flac",
+                "title": "",
+                "artist": "",
+                "album": "",
+            }
+        ],
+    }
+    (broken_dir / "manifest.json").write_text(json.dumps(broken_manifest))
+    restored_service, restored_ids = seed_library(
+        manager,
+        tmp / "restored-music",
+        [
+            SeedSpec("keep.flac", HISTORY_FP, bitrate=320_000, sample_rate=96_000),
+            SeedSpec("restored.mp3", HISTORY_FP, bitrate=128_000, sample_rate=44_100),
+        ],
+    )
+    with patch("wavetwin.library.fingerprint_file", _fake_fp):
+        restored_group = restored_service.analysis().groups[0]
+        restored_plan = restored_service.create_group_plan(
+            restored_group.id, restored_ids["keep.flac"]
+        )
+        restored_result = restored_service.confirm_plan(restored_plan.token, restored_plan.phrase)
+    restored_service.restore_batch(restored_result.batch_id)
 
     server = start_server(data_dir, auth=True)
     env = {
@@ -206,6 +261,9 @@ def auth_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, Any
         "marked_ids": marked_ids,
         "marked_root": marked_service.root,
         "unsafe": unsafe_service,
+        "broken": broken_service,
+        "restored": restored_service,
+        "restored_batch": restored_result.batch_id,
     }
     try:
         yield env
@@ -743,6 +801,23 @@ def test_removal_notice_requires_real_batch_and_ignores_query_count(
     assert "Moved 1 file to quarantine." in real.text
     assert "Moved 1 files" not in real.text
     assert "Moved 999" not in real.text
+
+
+def test_library_view_shows_recovery_warnings_and_hides_restored_removed_notice(
+    auth_env: dict[str, Any],
+) -> None:
+    client = _authenticated(auth_env)
+    broken_id = auth_env["broken"].library_id
+    broken = client.get(f"/libraries/{broken_id}")
+    assert broken.status_code == 200
+    assert "Recovery warnings (1)" in broken.text
+    assert "destination already exists" in broken.text
+    restored_id = auth_env["restored"].library_id
+    restored_batch = auth_env["restored_batch"]
+    restored = client.get(f"/libraries/{restored_id}?removed={restored_batch}")
+    assert restored.status_code == 200
+    assert "Moved" not in restored.text
+    assert "to quarantine." not in restored.text
 
 
 def test_home_page_survives_malformed_registry_entries(open_env: dict[str, Any]) -> None:

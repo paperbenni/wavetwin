@@ -339,6 +339,7 @@ def _entry_manifest_dict(entry: TrashEntry) -> dict[str, Any]:
         "title": entry.title,
         "artist": entry.artist,
         "album": entry.album,
+        "metadata_fresh": entry.metadata_fresh,
     }
 
 
@@ -486,6 +487,21 @@ def _rollback_quarantine_moves(
     return errors
 
 
+def _verify_commit_outcome(verify_commit: Callable[[], bool] | None) -> bool | None:
+    """Return whether a commit persisted, or None when that cannot be checked."""
+    if verify_commit is None:
+        return False
+    try:
+        return bool(verify_commit())
+    except BaseException:
+        log.warning(
+            "Could not verify whether a database commit persisted; leaving files in place "
+            "for startup reconciliation",
+            exc_info=True,
+        )
+        return None
+
+
 def quarantine_batch(
     root: Path,
     batch_id: str,
@@ -495,13 +511,16 @@ def quarantine_batch(
     *,
     expected_root: RootIdentity | None = None,
     expected_files: Mapping[str, FileIdentity] | None = None,
+    verify_commit: Callable[[], bool] | None = None,
 ) -> Path:
     """Move entries into a fresh quarantine batch and commit the database change.
 
     Preflight validates every source before any move. A durable pending
     manifest is written and fsynced before the first move. On any failure or
-    BaseException all moved files are put back without overwriting anything
-    and the freshly created batch folder is cleaned up when possible.
+    BaseException before a persisted commit all moved files are put back without
+    overwriting anything and the freshly created batch folder is cleaned up when
+    possible. When verify_commit confirms the database commit persisted despite
+    an exception, files stay in quarantine and the manifest is finalized.
     """
     root = Path(root)
     _validate_batch_id(batch_id)
@@ -627,13 +646,36 @@ def quarantine_batch(
                     _close(dest_parent_fd)
 
             _fsync_fd(batch_fd)
+            commit_error: BaseException | None = None
             try:
                 commit()
-            except Exception as exc:
-                raise TrashError(
-                    "Could not record the removal in the library database; "
-                    "all files were moved back."
-                ) from exc
+            except BaseException as exc:
+                commit_error = exc
+            if commit_error is not None:
+                persisted = _verify_commit_outcome(verify_commit)
+                if persisted is None:
+                    commit_succeeded = True
+                    raise commit_error
+                if not persisted:
+                    if isinstance(commit_error, Exception):
+                        raise TrashError(
+                            "Could not record the removal in the library database; "
+                            "all files were moved back."
+                        ) from commit_error
+                    raise commit_error
+                commit_succeeded = True
+                repaired_manifest = dict(pending_manifest)
+                repaired_manifest["state"] = "quarantined"
+                try:
+                    _write_manifest_at(batch_fd, repaired_manifest)
+                except BaseException:
+                    log.warning(
+                        "Could not finalize committed quarantine manifest for %s; "
+                        "startup reconciliation will finalize it.",
+                        batch_id,
+                        exc_info=True,
+                    )
+                raise commit_error
             commit_succeeded = True
             final_manifest = dict(pending_manifest)
             final_manifest["state"] = "quarantined"
@@ -824,14 +866,17 @@ def restore_batch_files(
     extra_conflicts: Sequence[str] = (),
     *,
     expected_root: RootIdentity | None = None,
+    verify_commit: Callable[[], bool] | None = None,
 ) -> None:
     """Restore every entry of a batch or none of them without overwriting.
 
     Preflight checks every quarantined file and target path before moving
     anything. A pending_restore journal is durable before the first move.
     Restore never overwrites an existing path. On any failure or BaseException
-    all already-restored files are returned to quarantine and new empty folders
-    are removed.
+    before a persisted commit all already-restored files are returned to
+    quarantine and new empty folders are removed. When verify_commit confirms
+    the database commit persisted despite an exception, files stay restored and
+    the manifest is finalized.
     """
     root = Path(root)
     _validate_batch_id(batch.batch_id)
@@ -988,13 +1033,36 @@ def restore_batch_files(
                         _close(source_parent_fd)
                         _close(dest_parent_fd)
 
+                commit_error: BaseException | None = None
                 try:
                     commit()
-                except Exception as exc:
-                    raise RestoreError(
-                        "Could not record the restore in the library database; "
-                        "all files were returned to quarantine."
-                    ) from exc
+                except BaseException as exc:
+                    commit_error = exc
+                if commit_error is not None:
+                    persisted = _verify_commit_outcome(verify_commit)
+                    if persisted is None:
+                        commit_succeeded = True
+                        raise commit_error
+                    if not persisted:
+                        if isinstance(commit_error, Exception):
+                            raise RestoreError(
+                                "Could not record the restore in the library database; "
+                                "all files were returned to quarantine."
+                            ) from commit_error
+                        raise commit_error
+                    commit_succeeded = True
+                    repaired_manifest = dict(manifest)
+                    repaired_manifest["state"] = "restored"
+                    try:
+                        _write_manifest_at(batch_fd, repaired_manifest)
+                    except BaseException:
+                        log.warning(
+                            "Could not finalize committed restore manifest for %s; "
+                            "startup reconciliation will finalize it.",
+                            batch.batch_id,
+                            exc_info=True,
+                        )
+                    raise commit_error
                 commit_succeeded = True
                 final_manifest = dict(manifest)
                 final_manifest["state"] = "restored"
@@ -1070,19 +1138,264 @@ def _dir_is_empty_fd(dir_fd: int) -> bool:
         return False
 
 
+def _compare_manifest_entries(
+    manifest: Mapping[str, Any], batch: TrashBatch, root: Path
+) -> tuple[list[str], bool]:
+    """Compare manifest entries with authoritative database batch entries."""
+    warnings: list[str] = []
+    mismatch = False
+    batch_name = batch.batch_id
+    if manifest.get("batch_id") not in (None, batch_name):
+        warnings.append(f"Manifest for batch {batch_name} has a different batch id; repaired.")
+        mismatch = True
+    if manifest.get("library_root") not in (None, batch.library_root, str(root)):
+        warnings.append(f"Manifest for batch {batch_name} has a different library root; repaired.")
+        mismatch = True
+    raw_entries = manifest.get("entries")
+    db_entries = {entry.relative_path: entry for entry in batch.entries}
+    if not isinstance(raw_entries, list):
+        warnings.append(
+            f"Manifest for batch {batch_name} has no valid entries; "
+            "the database entries are authoritative."
+        )
+        return warnings, True
+    seen: set[str] = set()
+    for raw in raw_entries:
+        if not isinstance(raw, dict):
+            warnings.append(f"Manifest for batch {batch_name} contains an invalid entry; ignored.")
+            mismatch = True
+            continue
+        relative = raw.get("relative_path")
+        original_path = raw.get("original_path")
+        if not isinstance(relative, str) or not isinstance(original_path, str):
+            warnings.append(f"Manifest for batch {batch_name} contains an invalid entry; ignored.")
+            mismatch = True
+            continue
+        try:
+            parts = validate_relative_path(relative)
+            target = root.joinpath(*parts)
+            if str(target) != original_path:
+                raise PathSafetyError(f"entry path does not match root: {original_path}")
+        except PathSafetyError as exc:
+            warnings.append(f"Manifest for batch {batch_name} has an unsafe entry: {exc}")
+            mismatch = True
+            continue
+        entry = db_entries.get(relative)
+        if entry is None:
+            warnings.append(
+                f"Manifest for batch {batch_name} lists unexpected entry {original_path}; ignored."
+            )
+            mismatch = True
+            continue
+        if original_path != entry.original_path:
+            warnings.append(
+                f"Manifest for batch {batch_name} entry {relative} has a different path "
+                "than the database; ignored."
+            )
+            mismatch = True
+            continue
+        raw_track_id = raw.get("track_id")
+        if raw_track_id is not None and raw_track_id != entry.original_track_id:
+            warnings.append(
+                f"Manifest for batch {batch_name} entry {relative} has a different track id "
+                "than the database; ignored."
+            )
+            mismatch = True
+            continue
+        if relative in seen:
+            warnings.append(
+                f"Manifest for batch {batch_name} lists {relative} more than once; ignored."
+            )
+            mismatch = True
+            continue
+        seen.add(relative)
+    missing = sorted(set(db_entries) - seen)
+    if missing:
+        warnings.append(
+            f"Manifest for batch {batch_name} is missing database entries: "
+            f"{', '.join(missing)}; database entries are authoritative."
+        )
+        mismatch = True
+    return warnings, mismatch
+
+
+def _collect_batch_extra_paths(batch_fd: int, expected: set[str]) -> list[str]:
+    """Return unexpected non-manifest file paths inside a batch folder."""
+    extras: list[str] = []
+
+    def visit(dir_fd: int, prefix: tuple[str, ...]) -> None:
+        try:
+            names = sorted(os.listdir(dir_fd))
+        except OSError:
+            return
+        for name in names:
+            if not prefix and name == _MANIFEST_NAME:
+                continue
+            relative = "/".join((*prefix, name))
+            try:
+                info = stat_child(dir_fd, name)
+            except PathSafetyError:
+                extras.append(relative + " (unsafe)")
+                continue
+            if info is None:
+                continue
+            if stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode):
+                child_fd: int | None = None
+                try:
+                    child_fd = open_child_dir_fd(dir_fd, name)
+                except (OSError, PathSafetyError):
+                    extras.append(relative + "/ (unsafe folder)")
+                    continue
+                try:
+                    visit(child_fd, (*prefix, name))
+                finally:
+                    _close(child_fd)
+            elif relative not in expected:
+                extras.append(relative)
+
+    visit(batch_fd, ())
+    return extras
+
+
+def _canonical_manifest(
+    manifest: Mapping[str, Any], batch: TrashBatch, state: str
+) -> dict[str, Any]:
+    keepers = manifest.get("keepers")
+    created_at = manifest.get("created_at")
+    return {
+        "version": 2,
+        "state": state,
+        "batch_id": batch.batch_id,
+        "created_at": created_at if isinstance(created_at, str) else batch.created_at,
+        "library_root": batch.library_root,
+        "keepers": keepers if isinstance(keepers, list) else [],
+        "entries": [_entry_manifest_dict(entry) for entry in batch.entries],
+    }
+
+
+def _write_reconciled_manifest(
+    batch_fd: int, manifest: Mapping[str, Any], batch_name: str
+) -> list[str]:
+    try:
+        _write_manifest_at(batch_fd, dict(manifest))
+    except Exception as exc:
+        return [f"Could not finalize manifest for {batch_name}: {exc}"]
+    return []
+
+
+def _reconcile_pending_restore_db(
+    root_fd: int, batch_fd: int, batch: TrashBatch, root: Path
+) -> tuple[list[str], bool]:
+    """Roll back an interrupted restore using only authoritative database entries."""
+    warnings: list[str] = []
+    batch_dir = trash_root_for(root) / batch.batch_id
+    conflicts = False
+    for entry in batch.entries:
+        relative = entry.relative_path
+        original_path = entry.original_path
+        try:
+            parts = validate_relative_path(relative)
+            target = root.joinpath(*parts)
+            if str(target) != original_path:
+                raise PathSafetyError(f"entry path does not match root: {original_path}")
+        except PathSafetyError as exc:
+            warnings.append(
+                f"Cannot roll back pending restore {batch.batch_id} entry {original_path}: {exc}"
+            )
+            conflicts = True
+            continue
+        source_parent_fd: int | None = None
+        dest_parent_fd: int | None = None
+        try:
+            try:
+                root_snapshot = inspect_beneath_root_fd(root_fd, parts, original_path)
+            except FileMissingError:
+                root_snapshot = None
+            except PathSafetyError as exc:
+                warnings.append(f"Pending restore {batch.batch_id}: {exc}")
+                conflicts = True
+                continue
+            try:
+                batch_snapshot = inspect_beneath_root_fd(batch_fd, parts, str(batch_dir / relative))
+            except FileMissingError:
+                batch_snapshot = None
+            except PathSafetyError as exc:
+                warnings.append(f"Pending restore {batch.batch_id}: {exc}")
+                conflicts = True
+                continue
+            if root_snapshot is None:
+                continue
+            if batch_snapshot is not None:
+                warnings.append(
+                    f"Cannot roll back pending restore {batch.batch_id}: "
+                    f"both target and quarantine file exist for {original_path}"
+                )
+                conflicts = True
+                continue
+            if root_snapshot.size != entry.size or root_snapshot.mtime != entry.mtime:
+                warnings.append(
+                    f"Pending restore {batch.batch_id} target does not match the recorded "
+                    f"file; left untouched: {original_path}"
+                )
+                conflicts = True
+                continue
+            try:
+                source_parent_fd, source_name = open_parent_and_name_fd(root_fd, parts)
+                dest_parent_fd, dest_name = open_parent_and_name_fd(batch_fd, parts, create=True)
+            except (OSError, PathSafetyError) as exc:
+                warnings.append(
+                    f"Could not roll back pending restore {batch.batch_id} file "
+                    f"{original_path}: {exc}"
+                )
+                conflicts = True
+                continue
+            if stat_child(dest_parent_fd, dest_name) is not None:
+                warnings.append(
+                    f"Cannot roll back pending restore {batch.batch_id}: "
+                    f"quarantine destination exists for {original_path}"
+                )
+                conflicts = True
+                continue
+            try:
+                with _move_context_at(
+                    source_parent_fd,
+                    source_name,
+                    dest_parent_fd,
+                    dest_name,
+                    expected_source=snapshot_identity(root_snapshot),
+                ):
+                    move_path(target, batch_dir / relative)
+            except Exception as exc:
+                warnings.append(
+                    f"Could not roll back pending restore {batch.batch_id} file "
+                    f"{original_path}: {exc}"
+                )
+                conflicts = True
+        finally:
+            _close(source_parent_fd)
+            _close(dest_parent_fd)
+    return warnings, conflicts
+
+
 def _reconcile_pending_quarantine(
     root_fd: int,
     batch_fd: int,
     manifest: dict[str, Any],
     root: Path,
     batch_name: str,
+    known_tracks: Mapping[str, tuple[int, int, float]],
 ) -> tuple[list[str], bool]:
     warnings: list[str] = []
     clean = True
+    if manifest.get("batch_id") not in (None, batch_name):
+        return [
+            f"Pending quarantine {batch_name} manifest batch id does not match; left untouched."
+        ], False
     raw_entries = manifest.get("entries")
     if not isinstance(raw_entries, list):
         return [f"Pending quarantine {batch_name} has no valid entries; left untouched."], False
     batch_dir = trash_root_for(root) / batch_name
+    expected_relative: set[str] = set()
     for raw in raw_entries:
         if not isinstance(raw, dict):
             warnings.append(f"Pending quarantine {batch_name} has an invalid entry.")
@@ -1091,6 +1404,18 @@ def _reconcile_pending_quarantine(
         relative = raw.get("relative_path")
         original_path = raw.get("original_path")
         if not isinstance(relative, str) or not isinstance(original_path, str):
+            warnings.append(f"Pending quarantine {batch_name} has an invalid entry.")
+            clean = False
+            continue
+        raw_size = raw.get("size")
+        raw_mtime = raw.get("mtime")
+        raw_track_id = raw.get("track_id")
+        if (
+            isinstance(raw_size, bool)
+            or not isinstance(raw_size, (int, float))
+            or isinstance(raw_mtime, bool)
+            or not isinstance(raw_mtime, (int, float))
+        ):
             warnings.append(f"Pending quarantine {batch_name} has an invalid entry.")
             clean = False
             continue
@@ -1108,6 +1433,24 @@ def _reconcile_pending_quarantine(
             warnings.append(f"Pending quarantine {batch_name}: {exc}")
             clean = False
             continue
+        track = known_tracks.get(original_path)
+        if track is None:
+            warnings.append(
+                f"Pending quarantine {batch_name} entry does not match a library track; "
+                f"left untouched: {original_path}"
+            )
+            clean = False
+            continue
+        if raw_track_id is not None and (
+            not isinstance(raw_track_id, int) or raw_track_id != track[0]
+        ):
+            warnings.append(
+                f"Pending quarantine {batch_name} entry track id does not match the library; "
+                f"left untouched: {original_path}"
+            )
+            clean = False
+            continue
+        expected_relative.add(relative)
         source_parent_fd: int | None = None
         dest_parent_fd: int | None = None
         try:
@@ -1132,7 +1475,19 @@ def _reconcile_pending_quarantine(
             if batch_snapshot is None:
                 if root_snapshot is None:
                     warnings.append(f"Pending quarantine {batch_name} lost file: {original_path}")
-                    clean = False
+                else:
+                    warnings.append(
+                        f"Pending quarantine {batch_name} file is missing from quarantine; "
+                        f"left untouched: {original_path}"
+                    )
+                clean = False
+                continue
+            if batch_snapshot.size != float(raw_size) or batch_snapshot.mtime != float(raw_mtime):
+                warnings.append(
+                    f"Pending quarantine {batch_name} entry does not match the quarantined "
+                    f"file; left untouched: {original_path}"
+                )
+                clean = False
                 continue
             if root_snapshot is not None:
                 warnings.append(
@@ -1169,6 +1524,14 @@ def _reconcile_pending_quarantine(
             _close(source_parent_fd)
             _close(dest_parent_fd)
     if clean:
+        extras = _collect_batch_extra_paths(batch_fd, expected_relative)
+        if extras:
+            warnings.append(
+                f"Pending quarantine {batch_name} contains unexpected files; left in place: "
+                + ", ".join(extras)
+            )
+            clean = False
+    if clean:
         with contextlib.suppress(OSError):
             os.unlink(_MANIFEST_NAME, dir_fd=batch_fd)
         _remove_empty_subdirs_fd(batch_fd)
@@ -1180,113 +1543,18 @@ def _reconcile_pending_quarantine(
     return warnings, clean
 
 
-def _reconcile_pending_restore(
-    root_fd: int,
-    batch_fd: int,
-    manifest: dict[str, Any],
-    root: Path,
-    batch_name: str,
-) -> list[str]:
-    warnings: list[str] = []
-    raw_entries = manifest.get("entries")
-    if not isinstance(raw_entries, list):
-        return [f"Pending restore {batch_name} has no valid entries; left untouched."]
-    batch_dir = trash_root_for(root) / batch_name
-    conflicts = False
-    for raw in raw_entries:
-        if not isinstance(raw, dict):
-            warnings.append(f"Pending restore {batch_name} has an invalid entry.")
-            conflicts = True
-            continue
-        relative = raw.get("relative_path")
-        original_path = raw.get("original_path")
-        if not isinstance(relative, str) or not isinstance(original_path, str):
-            warnings.append(f"Pending restore {batch_name} has an invalid entry.")
-            conflicts = True
-            continue
-        try:
-            parts = validate_relative_path(relative)
-            target = root.joinpath(*parts)
-            if str(target) != original_path:
-                warnings.append(
-                    f"Pending restore {batch_name} entry path does not match root: {original_path}"
-                )
-                conflicts = True
-                continue
-        except PathSafetyError as exc:
-            warnings.append(f"Pending restore {batch_name}: {exc}")
-            conflicts = True
-            continue
-        source_parent_fd: int | None = None
-        dest_parent_fd: int | None = None
-        try:
-            try:
-                root_snapshot = inspect_beneath_root_fd(root_fd, parts, original_path)
-            except FileMissingError:
-                root_snapshot = None
-            except PathSafetyError as exc:
-                warnings.append(f"Pending restore {batch_name}: {exc}")
-                conflicts = True
-                continue
-            try:
-                batch_snapshot = inspect_beneath_root_fd(batch_fd, parts, str(batch_dir / relative))
-            except FileMissingError:
-                batch_snapshot = None
-            except PathSafetyError as exc:
-                warnings.append(f"Pending restore {batch_name}: {exc}")
-                conflicts = True
-                continue
-            if root_snapshot is None:
-                continue
-            if batch_snapshot is not None:
-                warnings.append(
-                    f"Cannot roll back pending restore {batch_name}: "
-                    f"both target and quarantine file exist for {original_path}"
-                )
-                conflicts = True
-                continue
-            try:
-                source_parent_fd, source_name = open_parent_and_name_fd(root_fd, parts)
-                dest_parent_fd, dest_name = open_parent_and_name_fd(batch_fd, parts, create=True)
-                if stat_child(dest_parent_fd, dest_name) is not None:
-                    conflicts = True
-                    continue
-                with _move_context_at(
-                    source_parent_fd,
-                    source_name,
-                    dest_parent_fd,
-                    dest_name,
-                    expected_source=snapshot_identity(root_snapshot),
-                ):
-                    move_path(target, batch_dir / relative)
-            except Exception as exc:
-                warnings.append(
-                    f"Could not roll back pending restore {batch_name} file {original_path}: {exc}"
-                )
-                conflicts = True
-        finally:
-            _close(source_parent_fd)
-            _close(dest_parent_fd)
-    if not conflicts:
-        updated = dict(manifest)
-        updated["state"] = "quarantined"
-        try:
-            _write_manifest_at(batch_fd, updated)
-        except Exception as exc:
-            warnings.append(f"Could not finalize reconciliation for {batch_name}: {exc}")
-    return warnings
-
-
 def reconcile_trash_batches(
     root: Path, db: Any, expected_root: RootIdentity | None = None
 ) -> list[str]:
     """Reconcile pending or orphan quarantine batches on service startup.
 
-    Committed batches finalize their manifest without moving files. Pending
-    quarantine batches roll files back to their original paths without
-    overwriting anything. Pending restore batches with the database still
-    quarantined return any restored files to quarantine. Unexpected contents
-    are left in place and reported as warnings.
+    Database-backed batches use the recorded batch state and entries as the only
+    authority. Manifest entries never cause moves for those batches; manifest
+    mismatches and unexpected batch files are reported as warnings. Orphan
+    pending quarantine batches may only roll validated moves from quarantine back
+    to their original paths. Orphan pending restore or unknown states are left
+    untouched, and no reconciliation path ever moves from the library root into
+    quarantine or overwrites an existing file.
     """
     warnings: list[str] = []
     root = Path(root)
@@ -1299,10 +1567,19 @@ def reconcile_trash_batches(
             return [f"Skipping quarantine reconciliation: {exc}"]
         try:
             try:
-                entries = sorted(os.listdir(trash_fd))
+                names = sorted(os.listdir(trash_fd))
             except OSError as exc:
                 return [f"Could not list quarantine folder: {exc}"]
-            for name in entries:
+            try:
+                known_tracks: Mapping[str, tuple[int, int, float]] = {
+                    track.path: (track.id, track.size, track.mtime) for track in db.all_tracks()
+                }
+            except DatabaseError as exc:
+                known_tracks = {}
+                warnings.append(
+                    f"Could not inspect library tracks for quarantine reconciliation: {exc}"
+                )
+            for name in names:
                 if not _BATCH_ID_PATTERN.fullmatch(name) or ".." in name:
                     warnings.append(f"Unexpected entry in quarantine folder: {name}")
                     continue
@@ -1329,40 +1606,71 @@ def reconcile_trash_batches(
                             f"Quarantine folder {name} has no readable manifest; left untouched."
                         )
                         continue
-                    state = str(manifest.get("state") or "")
                     if batch is not None:
-                        if batch.state == "quarantined":
-                            if state == "pending_restore":
-                                warnings.extend(
-                                    _reconcile_pending_restore(
-                                        root_fd, batch_fd, manifest, root, name
-                                    )
-                                )
-                            elif state != "quarantined":
-                                manifest["state"] = "quarantined"
-                                try:
-                                    _write_manifest_at(batch_fd, manifest)
-                                except Exception as exc:
-                                    warnings.append(
-                                        f"Could not finalize manifest for {name}: {exc}"
-                                    )
-                        elif batch.state == "restored" and state != "restored":
-                            manifest["state"] = "restored"
-                            try:
-                                _write_manifest_at(batch_fd, manifest)
-                            except Exception as exc:
+                        entry_warnings, mismatch = _compare_manifest_entries(manifest, batch, root)
+                        warnings.extend(entry_warnings)
+                        state = str(manifest.get("state") or "")
+                        if batch.state == "restored":
+                            if state not in {"restored", "pending_restore"}:
                                 warnings.append(
-                                    f"Could not finalize restored manifest for {name}: {exc}"
+                                    f"Manifest state {state!r} for restored batch {name} "
+                                    "does not match the database; repaired."
                                 )
+                            if state != "restored" or mismatch:
+                                canonical = _canonical_manifest(manifest, batch, "restored")
+                                warnings.extend(
+                                    _write_reconciled_manifest(batch_fd, canonical, name)
+                                )
+                        elif batch.state == "quarantined":
+                            if state == "pending_restore":
+                                restore_warnings, conflicts = _reconcile_pending_restore_db(
+                                    root_fd, batch_fd, batch, root
+                                )
+                                warnings.extend(restore_warnings)
+                                if not conflicts:
+                                    canonical = _canonical_manifest(manifest, batch, "quarantined")
+                                    warnings.extend(
+                                        _write_reconciled_manifest(batch_fd, canonical, name)
+                                    )
+                            else:
+                                if state not in {"quarantined", "pending_quarantine"}:
+                                    warnings.append(
+                                        f"Manifest state {state!r} for batch {name} does not "
+                                        "match the database state 'quarantined'; repaired."
+                                    )
+                                if state != "quarantined" or mismatch:
+                                    canonical = _canonical_manifest(manifest, batch, "quarantined")
+                                    warnings.extend(
+                                        _write_reconciled_manifest(batch_fd, canonical, name)
+                                    )
+                        else:
+                            warnings.append(
+                                f"Batch {name} has unexpected database state "
+                                f"{batch.state!r}; left untouched."
+                            )
+                        extras = _collect_batch_extra_paths(
+                            batch_fd, {entry.relative_path for entry in batch.entries}
+                        )
+                        if extras:
+                            warnings.append(
+                                f"Quarantine batch {name} contains unexpected files; "
+                                "left in place: " + ", ".join(extras)
+                            )
                     else:
-                        if state in {"pending_restore", "restored"}:
+                        state = str(manifest.get("state") or "")
+                        if state != "pending_quarantine":
                             warnings.append(
                                 f"Orphan quarantine folder {name} has unexpected state "
                                 f"{state!r}; left untouched."
                             )
                             continue
                         new_warnings, clean = _reconcile_pending_quarantine(
-                            root_fd, batch_fd, manifest, root, name
+                            root_fd,
+                            batch_fd,
+                            manifest,
+                            root,
+                            name,
+                            known_tracks,
                         )
                         warnings.extend(new_warnings)
                         if clean:
