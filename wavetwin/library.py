@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import tempfile
 import threading
 import time
@@ -377,9 +378,15 @@ class LibraryService:
         self._reconcile_warnings: tuple[str, ...] = ()
         try:
             self._reconcile_trash_state()
-        except (WaveTwinError, OSError):
+        except (WaveTwinError, OSError, sqlite3.Error) as exc:
+            message = f"Could not reconcile quarantine: {exc}"
+            with self._lock:
+                self._reconcile_warnings = (message,)
             log.warning(
-                "Could not reconcile quarantine for library %s", self.library_id, exc_info=True
+                "Could not reconcile quarantine for library %s: %s",
+                self.library_id,
+                exc,
+                exc_info=True,
             )
 
     def _reconcile_trash_state(self) -> bool:
@@ -527,15 +534,19 @@ class LibraryService:
         try:
             try:
                 unresolved_pending = self._reconcile_trash_state()
-            except (WaveTwinError, OSError) as exc:
+            except (WaveTwinError, OSError, sqlite3.Error) as exc:
                 message = f"Could not reconcile quarantine before scanning: {exc}"
                 with self._lock:
                     self._reconcile_warnings = (message,)
                 raise LibraryError(message) from exc
             if unresolved_pending:
+                with self._lock:
+                    reconcile_warnings = self._reconcile_warnings
+                detail = f" First warning: {reconcile_warnings[0]}" if reconcile_warnings else ""
                 raise LibraryError(
                     "Scan aborted because quarantine recovery is still pending. "
                     "Resolve the recovery warnings before scanning."
+                    f"{detail}"
                 )
             outcome = run_scan(
                 self.db,

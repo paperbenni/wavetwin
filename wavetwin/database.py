@@ -462,65 +462,91 @@ class Database:
 
     def all_tracks(self) -> list[Track]:
         """Return every track ordered by path."""
-        with self._connection() as connection:
-            rows = connection.execute("SELECT * FROM tracks ORDER BY path").fetchall()
-        return [_row_to_track(row) for row in rows]
+        try:
+            with self._connection() as connection:
+                rows = connection.execute("SELECT * FROM tracks ORDER BY path").fetchall()
+            return [_row_to_track(row) for row in rows]
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read tracks: {exc}") from exc
 
     def processed_tracks(self) -> list[Track]:
         """Return processed tracks that have a fingerprint."""
-        with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT * FROM tracks WHERE processed = 1 ORDER BY duration, id"
-            ).fetchall()
-        tracks = [_row_to_track(row) for row in rows]
-        return [track for track in tracks if track.processed and track.fingerprint]
+        try:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    "SELECT * FROM tracks WHERE processed = 1 ORDER BY duration, id"
+                ).fetchall()
+            tracks = [_row_to_track(row) for row in rows]
+            return [track for track in tracks if track.processed and track.fingerprint]
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read processed tracks: {exc}") from exc
 
     def pending_tracks(self) -> list[Track]:
         """Return tracks waiting for fingerprinting, including earlier failures."""
-        with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT * FROM tracks WHERE processed = 0 ORDER BY path"
-            ).fetchall()
-        return [_row_to_track(row) for row in rows]
+        try:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    "SELECT * FROM tracks WHERE processed = 0 ORDER BY path"
+                ).fetchall()
+            return [_row_to_track(row) for row in rows]
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read pending tracks: {exc}") from exc
 
     def failed_tracks(self) -> list[Track]:
         """Return tracks whose last processing attempt failed."""
-        with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT * FROM tracks WHERE processed = 0 AND error IS NOT NULL ORDER BY path"
-            ).fetchall()
-        return [_row_to_track(row) for row in rows]
+        try:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    "SELECT * FROM tracks WHERE processed = 0 AND error IS NOT NULL ORDER BY path"
+                ).fetchall()
+            return [_row_to_track(row) for row in rows]
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read failed tracks: {exc}") from exc
 
     def get_track(self, track_id: int) -> Track | None:
         """Return a track by id, or None if it is no longer present."""
-        with self._connection() as connection:
-            row = connection.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
-        return _row_to_track(row) if row is not None else None
+        try:
+            with self._connection() as connection:
+                row = connection.execute(
+                    "SELECT * FROM tracks WHERE id = ?", (track_id,)
+                ).fetchone()
+            return _row_to_track(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read track {track_id}: {exc}") from exc
 
     def tracks_by_ids(self, track_ids: Iterable[int]) -> dict[int, Track]:
         """Return existing tracks keyed by id."""
-        with self._connection() as connection:
-            return self._tracks_by_ids_conn(connection, track_ids)
+        try:
+            with self._connection() as connection:
+                return self._tracks_by_ids_conn(connection, track_ids)
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read tracks: {exc}") from exc
 
     def count_tracks(self) -> int:
         """Return the number of audio track rows in the library."""
-        with self._connection() as connection:
-            row = connection.execute("SELECT COUNT(*) AS count FROM tracks").fetchone()
-        return int(row["count"])
+        try:
+            with self._connection() as connection:
+                row = connection.execute("SELECT COUNT(*) AS count FROM tracks").fetchone()
+            return int(row["count"])
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not count tracks: {exc}") from exc
 
     def paths_existing_in_tracks(self, paths: Sequence[str]) -> list[str]:
         """Return the subset of paths that already have a track row."""
         if not paths:
             return []
         found: list[str] = []
-        with self._connection() as connection:
-            for offset in range(0, len(paths), 500):
-                chunk = list(paths[offset : offset + 500])
-                placeholders = ",".join("?" for _ in chunk)
-                rows = connection.execute(
-                    f"SELECT path FROM tracks WHERE path IN ({placeholders})", chunk
-                ).fetchall()
-                found.extend(str(row["path"]) for row in rows)
+        try:
+            with self._connection() as connection:
+                for offset in range(0, len(paths), 500):
+                    chunk = list(paths[offset : offset + 500])
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = connection.execute(
+                        f"SELECT path FROM tracks WHERE path IN ({placeholders})", chunk
+                    ).fetchall()
+                    found.extend(str(row["path"]) for row in rows)
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not check existing track paths: {exc}") from exc
         return sorted(found)
 
     def mark_track_processed(
@@ -587,9 +613,12 @@ class Database:
 
     def false_positive_pairs(self) -> set[tuple[int, int]]:
         """Return all excluded pairs in canonical (lower id, higher id) form."""
-        with self._connection() as connection:
-            rows = connection.execute("SELECT track_a, track_b FROM false_positives").fetchall()
-        return {(int(row["track_a"]), int(row["track_b"])) for row in rows}
+        try:
+            with self._connection() as connection:
+                rows = connection.execute("SELECT track_a, track_b FROM false_positives").fetchall()
+            return {(int(row["track_a"]), int(row["track_b"])) for row in rows}
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read false positives: {exc}") from exc
 
     def add_false_positives(self, pairs: Iterable[tuple[int, int]], created_at: str) -> int:
         """Insert canonical pairs, ignoring pairs already present."""
@@ -650,23 +679,28 @@ class Database:
 
     def list_false_positives(self) -> list[StoredFalsePositive]:
         """Return excluded pairs with track rows, newest first."""
-        with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT track_a, track_b, created_at FROM false_positives "
-                "ORDER BY created_at DESC, track_a, track_b"
-            ).fetchall()
-            ids = [int(row["track_a"]) for row in rows] + [int(row["track_b"]) for row in rows]
-            tracks = self._tracks_by_ids_conn(connection, ids)
-        records: list[StoredFalsePositive] = []
-        for row in rows:
-            first = tracks.get(int(row["track_a"]))
-            second = tracks.get(int(row["track_b"]))
-            if first is None or second is None:
-                continue
-            records.append(
-                StoredFalsePositive(first=first, second=second, created_at=str(row["created_at"]))
-            )
-        return records
+        try:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    "SELECT track_a, track_b, created_at FROM false_positives "
+                    "ORDER BY created_at DESC, track_a, track_b"
+                ).fetchall()
+                ids = [int(row["track_a"]) for row in rows] + [int(row["track_b"]) for row in rows]
+                tracks = self._tracks_by_ids_conn(connection, ids)
+            records: list[StoredFalsePositive] = []
+            for row in rows:
+                first = tracks.get(int(row["track_a"]))
+                second = tracks.get(int(row["track_b"]))
+                if first is None or second is None:
+                    continue
+                records.append(
+                    StoredFalsePositive(
+                        first=first, second=second, created_at=str(row["created_at"])
+                    )
+                )
+            return records
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read false positives: {exc}") from exc
 
     def record_trash_batch(self, batch: TrashBatch) -> None:
         """Atomically delete trashed tracks and record the batch and entries."""
@@ -792,11 +826,14 @@ class Database:
 
     def trash_batch_exists(self, batch_id: str) -> bool:
         """Return whether a batch id is already recorded."""
-        with self._connection() as connection:
-            row = connection.execute(
-                "SELECT 1 FROM trash_batches WHERE batch_id = ?", (batch_id,)
-            ).fetchone()
-        return row is not None
+        try:
+            with self._connection() as connection:
+                row = connection.execute(
+                    "SELECT 1 FROM trash_batches WHERE batch_id = ?", (batch_id,)
+                ).fetchone()
+            return row is not None
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not check quarantine batch {batch_id}: {exc}") from exc
 
     def _entries_for_batch(
         self, connection: sqlite3.Connection, batch_id: str
@@ -808,38 +845,15 @@ class Database:
 
     def get_trash_batch(self, batch_id: str) -> TrashBatch | None:
         """Return one quarantine batch with its entries."""
-        with self._connection() as connection:
-            row = connection.execute(
-                "SELECT * FROM trash_batches WHERE batch_id = ?", (batch_id,)
-            ).fetchone()
-            if row is None:
-                return None
-            entries = self._entries_for_batch(connection, batch_id)
-        return TrashBatch(
-            batch_id=str(row["batch_id"]),
-            created_at=str(row["created_at"]),
-            state=str(row["state"]),
-            library_root=str(row["library_root"]),
-            total_bytes=int(row["total_bytes"]),
-            keeper_summary=str(row["keeper_summary"] or ""),
-            restored_at=row["restored_at"],
-            entries=entries,
-        )
-
-    def list_trash_batches(self) -> list[TrashBatch]:
-        """Return all quarantine batches, newest first."""
-        with self._connection() as connection:
-            batch_rows = connection.execute(
-                "SELECT * FROM trash_batches ORDER BY created_at DESC, id DESC"
-            ).fetchall()
-            entries_by_batch: dict[str, list[TrashEntry]] = {}
-            for entry_row in connection.execute(
-                "SELECT * FROM trash_entries ORDER BY id"
-            ).fetchall():
-                entry = _row_to_trash_entry(entry_row)
-                entries_by_batch.setdefault(entry.batch_id, []).append(entry)
-        return [
-            TrashBatch(
+        try:
+            with self._connection() as connection:
+                row = connection.execute(
+                    "SELECT * FROM trash_batches WHERE batch_id = ?", (batch_id,)
+                ).fetchone()
+                if row is None:
+                    return None
+                entries = self._entries_for_batch(connection, batch_id)
+            return TrashBatch(
                 batch_id=str(row["batch_id"]),
                 created_at=str(row["created_at"]),
                 state=str(row["state"]),
@@ -847,10 +861,39 @@ class Database:
                 total_bytes=int(row["total_bytes"]),
                 keeper_summary=str(row["keeper_summary"] or ""),
                 restored_at=row["restored_at"],
-                entries=tuple(entries_by_batch.get(str(row["batch_id"]), [])),
+                entries=entries,
             )
-            for row in batch_rows
-        ]
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read quarantine batch {batch_id}: {exc}") from exc
+
+    def list_trash_batches(self) -> list[TrashBatch]:
+        """Return all quarantine batches, newest first."""
+        try:
+            with self._connection() as connection:
+                batch_rows = connection.execute(
+                    "SELECT * FROM trash_batches ORDER BY created_at DESC, id DESC"
+                ).fetchall()
+                entries_by_batch: dict[str, list[TrashEntry]] = {}
+                for entry_row in connection.execute(
+                    "SELECT * FROM trash_entries ORDER BY id"
+                ).fetchall():
+                    entry = _row_to_trash_entry(entry_row)
+                    entries_by_batch.setdefault(entry.batch_id, []).append(entry)
+            return [
+                TrashBatch(
+                    batch_id=str(row["batch_id"]),
+                    created_at=str(row["created_at"]),
+                    state=str(row["state"]),
+                    library_root=str(row["library_root"]),
+                    total_bytes=int(row["total_bytes"]),
+                    keeper_summary=str(row["keeper_summary"] or ""),
+                    restored_at=row["restored_at"],
+                    entries=tuple(entries_by_batch.get(str(row["batch_id"]), [])),
+                )
+                for row in batch_rows
+            ]
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not list quarantine batches: {exc}") from exc
 
     def mark_batch_restored(
         self, batch_id: str, entries: Sequence[TrashEntry], restored_at: str
@@ -969,9 +1012,12 @@ class Database:
 
     def get_meta(self, key: str) -> str | None:
         """Read a metadata value."""
-        with self._connection() as connection:
-            row = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-        return str(row["value"]) if row is not None else None
+        try:
+            with self._connection() as connection:
+                row = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row is not None else None
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not read database metadata: {exc}") from exc
 
     def set_meta(self, key: str, value: str) -> None:
         """Write a metadata value."""

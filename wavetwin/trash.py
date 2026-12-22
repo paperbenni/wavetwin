@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import stat
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -1661,8 +1662,11 @@ def reconcile_trash_batches_detailed(
 ) -> tuple[list[str], bool]:
     """Reconcile quarantine batches and report unresolved pending recovery.
 
-    Returns the warnings and whether any batch folder still carries a pending
-    quarantine or restore manifest that could not be resolved. Database-backed
+    Returns the warnings and whether any nonempty batch folder remains that
+    could not be resolved cleanly. A folder is unresolved when it carries a
+    pending quarantine or restore manifest, has no readable manifest, has an
+    unknown manifest state, or could not be tied to a known quarantined or
+    restored database batch because database inspection failed. Database-backed
     batches use the recorded batch state and entries as the only authority.
     Manifest entries never cause moves for those batches; manifest mismatches
     and unexpected batch files are reported as warnings. Orphan pending
@@ -1686,16 +1690,20 @@ def reconcile_trash_batches_detailed(
                 names = sorted(os.listdir(trash_fd))
             except OSError as exc:
                 return [f"Could not list quarantine folder: {exc}"], True
+            known_tracks: Mapping[str, _KnownTrack] = {}
+            track_inspection_failed = False
             try:
-                known_tracks: Mapping[str, _KnownTrack] = {
+                known_tracks = {
                     track.path: (track.id, track.size, track.mtime, track.fingerprint)
                     for track in db.all_tracks()
                 }
-            except DatabaseError as exc:
-                known_tracks = {}
+            except (DatabaseError, sqlite3.Error) as exc:
+                track_inspection_failed = True
                 warnings.append(
                     f"Could not inspect library tracks for quarantine reconciliation: {exc}"
                 )
+            batch_states: dict[str, str | None] = {}
+            db_failed_names: set[str] = set()
             for name in names:
                 if not _BATCH_ID_PATTERN.fullmatch(name) or ".." in name:
                     warnings.append(f"Unexpected entry in quarantine folder: {name}")
@@ -1709,9 +1717,28 @@ def reconcile_trash_batches_detailed(
                     manifest = _read_manifest_at(batch_fd)
                     try:
                         batch = db.get_trash_batch(name)
-                    except DatabaseError as exc:
+                    except (DatabaseError, sqlite3.Error) as exc:
                         warnings.append(f"Could not inspect database for quarantine {name}: {exc}")
+                        if manifest is None:
+                            warnings.append(
+                                f"Quarantine folder {name} has no readable manifest; "
+                                "left untouched."
+                            )
+                        else:
+                            state = str(manifest.get("state") or "")
+                            if state not in {
+                                "pending_quarantine",
+                                "quarantined",
+                                "pending_restore",
+                                "restored",
+                            }:
+                                warnings.append(
+                                    f"Quarantine folder {name} has unknown manifest state "
+                                    f"{state!r}; left untouched."
+                                )
+                        db_failed_names.add(name)
                         continue
+                    batch_states[name] = batch.state if batch is not None else None
                     if manifest is None:
                         if batch is None and _dir_is_empty_fd(batch_fd):
                             _close(batch_fd)
@@ -1797,21 +1824,28 @@ def reconcile_trash_batches_detailed(
                                 os.rmdir(name, dir_fd=trash_fd)
                 finally:
                     _close(batch_fd)
-            unresolved_pending = False
+            unresolved_pending = track_inspection_failed
             for name in names:
                 if not _BATCH_ID_PATTERN.fullmatch(name) or ".." in name:
                     continue
                 check_fd: int | None = None
                 try:
                     check_fd = open_child_dir_fd(trash_fd, name)
+                    if _dir_is_empty_fd(check_fd):
+                        continue
+                    if name in db_failed_names:
+                        unresolved_pending = True
+                        continue
                     manifest = _read_manifest_at(check_fd)
                 except (FileMissingError, PathSafetyError):
                     continue
                 else:
-                    if manifest is not None and str(manifest.get("state") or "") in {
-                        "pending_quarantine",
-                        "pending_restore",
-                    }:
+                    if manifest is None:
+                        unresolved_pending = True
+                        continue
+                    state = str(manifest.get("state") or "")
+                    batch_state = batch_states.get(name)
+                    if state not in {"quarantined", "restored"} or batch_state != state:
                         unresolved_pending = True
                 finally:
                     _close(check_fd)
