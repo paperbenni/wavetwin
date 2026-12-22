@@ -89,9 +89,9 @@ def _header(
 ) -> None:
     with ui.row().classes("w-full items-start justify-between gap-3 flex-wrap"):
         with ui.column().classes("gap-0 min-w-0 flex-1"):
-            ui.label(title).classes("text-2xl font-medium break-all")
+            ui.label(title).classes("text-2xl font-medium break-words")
             if subtitle:
-                ui.label(subtitle).classes("text-sm text-gray-600 break-all")
+                ui.label(subtitle).classes("text-sm text-gray-600 break-words")
         if back_target is not None:
             label, target = back_target
             ui.button(label, on_click=lambda url=target: ui.navigate.to(url)).props("flat")
@@ -100,16 +100,16 @@ def _header(
 def _message_card(title: str, message: str) -> None:
     with ui.card().classes("w-full"):
         ui.label(title).classes("text-lg font-medium")
-        ui.label(message).classes("text-sm break-all")
+        ui.label(message).classes("text-sm break-words")
 
 
 def _error_card(title: str, message: str, details: list[str] | None = None) -> None:
     with ui.card().classes("w-full"):
         ui.label(title).classes("text-lg font-medium")
-        ui.label(message).classes("text-sm break-all")
+        ui.label(message).classes("text-sm break-words")
         if details:
             for detail in details:
-                ui.label(detail).classes("text-sm break-all")
+                ui.label(detail).classes("text-sm break-words")
 
 
 def _missing_library() -> None:
@@ -248,11 +248,11 @@ def _render_home(manager: LibraryManager, browse: str | None) -> None:
                         ui.card().classes("w-full"),
                         ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"),
                     ):
-                        with ui.column().classes("gap-0 min-w-0 flex-1"):
+                        with ui.column().classes("gap-0 min-w-[220px] flex-1"):
                             ui.label(Path(entry.root).name or entry.root).classes(
-                                "font-medium break-all"
+                                "font-medium break-words"
                             )
-                            ui.label(entry.root).classes("text-xs text-gray-600 break-all")
+                            ui.label(entry.root).classes("text-xs text-gray-600 break-words")
                             ui.label(
                                 f"{entry.track_count} audio files · "
                                 f"{entry.group_count} duplicate groups · "
@@ -271,7 +271,7 @@ def _render_home(manager: LibraryManager, browse: str | None) -> None:
                                 )
                                 draw_recent()
 
-                        with ui.row().classes("items-center gap-1"):
+                        with ui.row().classes("items-center gap-1 ml-auto"):
                             ui.button(
                                 "Open",
                                 on_click=lambda library_id=entry.id: ui.navigate.to(
@@ -298,9 +298,9 @@ def _render_folder_chooser(manager: LibraryManager, browse: str | None) -> None:
             "folders and symbolic links are skipped."
         ).classes("text-sm text-gray-600")
         if browse_error:
-            ui.label(browse_error).classes("text-sm text-orange-800 break-all")
+            ui.label(browse_error).classes("text-sm text-orange-800 break-words")
         ui.label("Current folder").classes("text-xs text-gray-600")
-        ui.label(str(current)).classes("text-sm break-all")
+        ui.label(str(current)).classes("text-sm break-words")
         with ui.row().classes("items-center gap-2 flex-wrap"):
             if current != current.parent:
                 ui.button(
@@ -349,7 +349,7 @@ def _render_folder_chooser(manager: LibraryManager, browse: str | None) -> None:
             ui.button("Scan this folder", on_click=scan_current).props("unelevated")
 
         if list_error:
-            ui.label(list_error).classes("text-sm text-orange-800 break-all")
+            ui.label(list_error).classes("text-sm text-orange-800 break-words")
         elif subdirs:
             ui.label(f"Subfolders ({len(subdirs)})").classes("text-sm text-gray-600")
             shown = subdirs[:60]
@@ -386,7 +386,7 @@ def _render_scan_progress(progress: ScanProgress) -> None:
             )
         if progress.current_file:
             ui.label(f"Current file: {progress.current_file}").classes(
-                "text-sm text-gray-600 break-all"
+                "text-sm text-gray-600 break-words"
             )
 
 
@@ -417,14 +417,16 @@ def _render_library(
                 ui.label(f"Moved {pluralize_files(removed_count)} to quarantine.").classes(
                     "font-medium"
                 )
-                ui.link("Open Recently removed", f"/libraries/{library_id}/removed")
+                ui.button(
+                    "Open Recently removed",
+                    on_click=lambda: ui.navigate.to(f"/libraries/{library_id}/removed"),
+                ).props("outline")
         if marked == "1":
             with ui.card().classes("w-full"):
                 ui.label(
                     "Marked as false positive. The files were not changed, and this "
                     "group will be ignored in future scans."
                 ).classes("font-medium")
-        body_area = ui.column().classes("w-full gap-4")
         state = {"was_active": service.is_scanning()}
 
         def start_scan() -> None:
@@ -446,6 +448,8 @@ def _render_library(
                 "Recently removed",
                 on_click=lambda: ui.navigate.to(f"/libraries/{library_id}/removed"),
             ).props("flat")
+
+        body_area = ui.column().classes("w-full gap-4")
 
         def draw_body() -> None:
             scanning = service.is_scanning()
@@ -478,7 +482,7 @@ def _render_library_body(service: LibraryService) -> None:
         with ui.card().classes("w-full"):
             ui.label("The last scan failed").classes("text-lg font-medium")
             ui.label(progress.message or "Unknown error").classes(
-                "text-sm text-orange-800 break-all"
+                "text-sm text-orange-800 break-words"
             )
             ui.label(
                 "Fix the problem above, then choose Scan again. Existing library data is unchanged."
@@ -503,15 +507,15 @@ def _render_library_body(service: LibraryService) -> None:
         with ui.expansion(f"Files that could not be processed ({len(failed)})").classes("w-full"):
             for track in failed:
                 with ui.column().classes("gap-0 py-1"):
-                    ui.label(track.filename).classes("text-sm font-medium break-all")
-                    ui.label(track.path).classes("text-xs text-gray-600 break-all")
+                    ui.label(track.filename).classes("text-sm font-medium break-words")
+                    ui.label(track.path).classes("text-xs text-gray-600 break-words")
                     ui.label(track.error or "Unknown error").classes(
-                        "text-xs text-orange-800 break-all"
+                        "text-xs text-orange-800 break-words"
                     )
     if warnings:
         with ui.expansion(f"Folder warnings ({len(warnings)})").classes("w-full"):
             for warning in warnings:
-                ui.label(warning).classes("text-sm break-all")
+                ui.label(warning).classes("text-sm break-words")
 
     if not analysis.groups:
         with ui.card().classes("w-full"):
@@ -548,7 +552,7 @@ def _render_library_body(service: LibraryService) -> None:
         with ui.card().classes("w-full"):
             with ui.row().classes("w-full items-start justify-between gap-2 flex-wrap"):
                 with ui.column().classes("gap-0 min-w-0 flex-1"):
-                    ui.label(title).classes("text-lg font-medium break-all")
+                    ui.label(title).classes("text-lg font-medium break-words")
                     tags = " · ".join(
                         part for part in (keeper.artist, keeper.album) if part.strip()
                     )
@@ -561,7 +565,7 @@ def _render_library_body(service: LibraryService) -> None:
                     f"{_format_kind(keeper)} · {format_bitrate(keeper.bitrate)} · "
                     f"{format_size(keeper.size)} · score {breakdown.total:.1f}"
                 ).classes("text-sm text-gray-600")
-            ui.label(f"Keeper file: {keeper.filename}").classes("text-sm break-all")
+            ui.label(f"Keeper file: {keeper.filename}").classes("text-sm break-words")
             ui.label(f"Reclaimable: {format_size(group.reclaimable_bytes)}").classes("text-sm")
             ui.button(
                 "Compare & listen",
@@ -625,7 +629,7 @@ def _render_group(manager: LibraryManager, library_id: str, group_id: str) -> No
                         f"{first.filename} vs {second.filename}: "
                         f"{metrics.ratio * 100:.1f}% similar, duration difference "
                         f"{metrics.duration_diff:.1f} s. {status}."
-                    ).classes("text-sm break-all")
+                    ).classes("text-sm break-words")
 
         recommended_id = group.recommended_keeper_id
         with ui.card().classes("w-full"):
@@ -699,9 +703,9 @@ def _render_group(manager: LibraryManager, library_id: str, group_id: str) -> No
             with ui.card().classes("w-full"):
                 with ui.row().classes("w-full items-start justify-between gap-2 flex-wrap"):
                     with ui.column().classes("gap-0 min-w-0 flex-1"):
-                        ui.label(track.filename).classes("text-lg font-medium break-all")
+                        ui.label(track.filename).classes("text-lg font-medium break-words")
                         ui.label(_relative_folder(service.root, track.path)).classes(
-                            "text-xs text-gray-600 break-all"
+                            "text-xs text-gray-600 break-words"
                         )
                     if is_recommended:
                         ui.badge("Recommended", color="positive")
@@ -715,7 +719,7 @@ def _render_group(manager: LibraryManager, library_id: str, group_id: str) -> No
                     if value.strip()
                 ]
                 if tags:
-                    ui.label(" · ".join(tags)).classes("text-sm break-all")
+                    ui.label(" · ".join(tags)).classes("text-sm break-words")
                 else:
                     ui.label("No title, artist or album tags.").classes("text-sm text-gray-600")
                 metadata_rows = [
@@ -764,9 +768,9 @@ def _render_plan_summary(service: LibraryService, plan: RemovalPlan) -> None:
             if len(plan.groups) > 1:
                 ui.label(f"Group {index}").classes("text-xs text-gray-600")
             ui.label("Keep").classes("text-xs text-gray-600")
-            ui.label(plan_group.keeper_filename).classes("font-medium break-all")
+            ui.label(plan_group.keeper_filename).classes("font-medium break-words")
             ui.label(f"{plan_group.keeper_path} · {format_size(plan_group.keeper_size)}").classes(
-                "text-sm text-gray-600 break-all"
+                "text-sm text-gray-600 break-words"
             )
             ui.separator()
             ui.label(f"Move to quarantine ({pluralize_files(len(plan_group.removals))})").classes(
@@ -774,12 +778,12 @@ def _render_plan_summary(service: LibraryService, plan: RemovalPlan) -> None:
             )
             for snapshot in plan_group.removals:
                 ui.label(f"{snapshot.path} · {format_size(snapshot.size)}").classes(
-                    "text-sm break-all"
+                    "text-sm break-words"
                 )
     with ui.card().classes("w-full"):
         ui.label(f"Total to move: {format_size(plan.total_bytes)}").classes("font-medium")
         trash_root = Path(service.root) / ".wavetwin" / "trash"
-        ui.label(f"Quarantine location: {trash_root}").classes("text-sm break-all")
+        ui.label(f"Quarantine location: {trash_root}").classes("text-sm break-words")
         ui.label(
             "Nothing is permanently deleted. You can restore these files from Recently removed."
         ).classes("text-sm text-gray-600")
@@ -788,7 +792,7 @@ def _render_plan_summary(service: LibraryService, plan: RemovalPlan) -> None:
 def _render_review_unavailable(library_id: str, message: str) -> None:
     with ui.card().classes("w-full"):
         ui.label("Review unavailable").classes("text-lg font-medium")
-        ui.label(message).classes("text-sm break-all")
+        ui.label(message).classes("text-sm break-words")
         ui.label("Return to the library to create a new removal review.").classes(
             "text-sm text-gray-600"
         )
@@ -827,7 +831,7 @@ def _render_review_screen(
             review_area.clear()
             with review_area, ui.card().classes("w-full"):
                 ui.label("Could not remove files").classes("text-lg font-medium")
-                ui.label(message).classes("text-sm break-all")
+                ui.label(message).classes("text-sm break-words")
                 ui.button(
                     "Back to library",
                     on_click=lambda: ui.navigate.to(f"/libraries/{library_id}"),
@@ -927,10 +931,10 @@ def _render_false_positives(manager: LibraryManager, library_id: str) -> None:
                 for pair in pairs:
                     with ui.card().classes("w-full"):
                         ui.label(f"{pair.first.filename} and {pair.second.filename}").classes(
-                            "font-medium break-all"
+                            "font-medium break-words"
                         )
-                        ui.label(pair.first.path).classes("text-xs text-gray-600 break-all")
-                        ui.label(pair.second.path).classes("text-xs text-gray-600 break-all")
+                        ui.label(pair.first.path).classes("text-xs text-gray-600 break-words")
+                        ui.label(pair.second.path).classes("text-xs text-gray-600 break-words")
                         ui.label(
                             f"Similarity: {pair.similarity * 100:.1f}% · "
                             f"Duration difference: {pair.duration_diff:.1f} s · "
@@ -1003,7 +1007,9 @@ def _render_removed(manager: LibraryManager, library_id: str) -> None:
                     with ui.card().classes("w-full"):
                         with ui.row().classes("w-full items-start justify-between gap-2 flex-wrap"):
                             with ui.column().classes("gap-0 min-w-0 flex-1"):
-                                ui.label(f"Batch {batch.batch_id}").classes("font-medium break-all")
+                                ui.label(f"Batch {batch.batch_id}").classes(
+                                    "font-medium break-words"
+                                )
                                 ui.label(
                                     f"{format_timestamp(batch.created_at)} · "
                                     f"{format_size(batch.total_bytes)} · "
@@ -1011,7 +1017,7 @@ def _render_removed(manager: LibraryManager, library_id: str) -> None:
                                 ).classes("text-sm text-gray-600")
                                 if batch.keeper_summary:
                                     ui.label(f"Kept: {batch.keeper_summary}").classes(
-                                        "text-sm text-gray-600 break-all"
+                                        "text-sm text-gray-600 break-words"
                                     )
                             ui.badge(
                                 state_text,
@@ -1019,7 +1025,7 @@ def _render_removed(manager: LibraryManager, library_id: str) -> None:
                             ).props("outline")
                         for entry in batch.entries:
                             ui.label(f"{entry.original_path} · {format_size(entry.size)}").classes(
-                                "text-sm break-all"
+                                "text-sm break-words"
                             )
                         if quarantined:
 
