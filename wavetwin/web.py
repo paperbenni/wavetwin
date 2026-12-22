@@ -583,17 +583,16 @@ def _render_folder_chooser(manager: LibraryManager, browse_data: _BrowseData) ->
                             f"Show all {len(subdirs)} folders",
                             on_click=lambda: show_all_subdirs(),
                         ).props("flat dense")
+                        ui.label(
+                            f"Showing the first {limit} folders. Use Show all or type a path "
+                            "to open another folder directly."
+                        ).classes("text-xs text-gray-600")
 
             def show_all_subdirs() -> None:
                 show_state["all"] = True
                 draw_subdirs()
 
             draw_subdirs()
-            if len(subdirs) > limit:
-                ui.label(
-                    f"Showing the first {limit} folders. Use Show all or type a path "
-                    "to open another folder directly."
-                ).classes("text-xs text-gray-600")
         else:
             ui.label("No subfolders here.").classes("text-sm text-gray-600")
 
