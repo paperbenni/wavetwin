@@ -294,6 +294,7 @@ class Database:
             return
         connection.execute("UPDATE tracks SET processed = 0, fingerprint = '', error = NULL")
         connection.execute("UPDATE trash_entries SET fingerprint = ''")
+        connection.execute("DELETE FROM archived_false_positives")
         connection.execute(
             "INSERT INTO meta (key, value) VALUES ('fingerprint_mode', ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -316,6 +317,7 @@ class Database:
                     "UPDATE tracks SET processed = 0, fingerprint = '', error = NULL WHERE id = ?",
                     (row["id"],),
                 )
+                Database._invalidate_archived_false_positives_for_track(connection, int(row["id"]))
 
     @staticmethod
     def _migrate_trash_entries(connection: sqlite3.Connection) -> None:
@@ -381,6 +383,25 @@ class Database:
                 track = _row_to_track(row)
                 result[track.id] = track
         return result
+
+    @staticmethod
+    def _invalidate_archived_false_positives_for_track(
+        connection: sqlite3.Connection, track_id: int
+    ) -> None:
+        """Drop archived false-positive rows involving one reprocessed track."""
+        row = connection.execute("SELECT path FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        if row is None:
+            connection.execute(
+                "DELETE FROM archived_false_positives WHERE track_a = ? OR track_b = ?",
+                (track_id, track_id),
+            )
+            return
+        path = str(row["path"])
+        connection.execute(
+            "DELETE FROM archived_false_positives "
+            "WHERE track_a = ? OR track_b = ? OR path_a = ? OR path_b = ?",
+            (track_id, track_id, path, path),
+        )
 
     def sync_discovered(self, files: Sequence[DiscoveredFile]) -> SyncResult:
         """Update tracks for a discovery walk: add, mark changed, prune vanished."""
@@ -544,6 +565,7 @@ class Database:
                     raise DatabaseError(
                         f"Track {track_id} disappeared while it was being processed."
                     )
+                self._invalidate_archived_false_positives_for_track(connection, track_id)
         except sqlite3.Error as exc:
             raise DatabaseError(f"Could not save track metadata: {exc}") from exc
 
@@ -559,6 +581,7 @@ class Database:
                     raise DatabaseError(
                         f"Track {track_id} disappeared while it was being processed."
                     )
+                self._invalidate_archived_false_positives_for_track(connection, track_id)
         except sqlite3.Error as exc:
             raise DatabaseError(f"Could not record processing error: {exc}") from exc
 

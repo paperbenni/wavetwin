@@ -21,4 +21,5 @@ def fake_fpcalc(monkeypatch: pytest.MonkeyPatch):
         return values, 10.0
 
     monkeypatch.setattr("wavetwin.library.fingerprint_file", fake_fingerprint)
+    monkeypatch.setattr("wavetwin.trash.fingerprint_file", fake_fingerprint)
     return fake_fingerprint

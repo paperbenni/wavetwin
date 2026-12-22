@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from wavetwin.audio import fingerprint_file, tool_input_path
 from wavetwin.domain import (
     DatabaseError,
     FileChangedError,
@@ -46,14 +47,17 @@ from wavetwin.paths import (
     inspect_beneath_root_fd,
     open_child_dir_fd,
     open_parent_and_name_fd,
+    open_regular_file_fd,
     open_subdir_fd,
     open_verified_root,
     relative_path_for,
+    snapshot_from_fd,
     snapshot_from_stat,
     snapshot_identity,
     stat_child,
     validate_relative_path,
     verify_library_root,
+    verify_open_file_unchanged,
 )
 
 log = logging.getLogger(__name__)
@@ -1283,6 +1287,43 @@ def _write_reconciled_manifest(
     return []
 
 
+_KnownTrack = tuple[int, int, float, tuple[int, ...]]
+
+
+def _fingerprint_regular_file_at(
+    dir_fd: int,
+    parts: Sequence[str],
+    display_path: str,
+    *,
+    expected_identity: FileIdentity | None = None,
+) -> tuple[tuple[int, ...] | None, str | None]:
+    """Fingerprint a regular file through a validated no-follow descriptor.
+
+    Returns the full-length fingerprint and None on success, or None and an
+    error description when the file cannot be opened safely, changed during
+    verification, or could not be fingerprinted.
+    """
+    fd: int | None = None
+    try:
+        fd = open_regular_file_fd(dir_fd, parts, display_path)
+        snapshot = snapshot_from_fd(fd, display_path)
+        if expected_identity is not None and snapshot_identity(snapshot) != expected_identity:
+            return None, "the file changed before fingerprinting"
+        tool_path = tool_input_path(fd, display_path)
+        fingerprint, _duration = fingerprint_file(tool_path)
+        if not fingerprint:
+            return None, "fingerprinting returned an empty result"
+        verify_open_file_unchanged(fd, snapshot, display_path)
+        current = inspect_beneath_root_fd(dir_fd, parts, display_path)
+        if snapshot_identity(current) != snapshot_identity(snapshot):
+            return None, "the file changed during fingerprinting"
+        return fingerprint, None
+    except Exception as exc:
+        return None, str(exc) or type(exc).__name__
+    finally:
+        _close(fd)
+
+
 def _reconcile_pending_restore_db(
     root_fd: int, batch_fd: int, batch: TrashBatch, root: Path
 ) -> tuple[list[str], bool]:
@@ -1339,6 +1380,33 @@ def _reconcile_pending_restore_db(
                 )
                 conflicts = True
                 continue
+            if not entry.fingerprint:
+                warnings.append(
+                    f"Pending restore {batch.batch_id} has no recorded fingerprint for "
+                    f"{original_path}; left untouched"
+                )
+                conflicts = True
+                continue
+            fingerprint, fingerprint_error = _fingerprint_regular_file_at(
+                root_fd,
+                parts,
+                original_path,
+                expected_identity=snapshot_identity(root_snapshot),
+            )
+            if fingerprint_error is not None:
+                warnings.append(
+                    f"Could not verify pending restore {batch.batch_id} target "
+                    f"{original_path}: {fingerprint_error}; left untouched"
+                )
+                conflicts = True
+                continue
+            if fingerprint != entry.fingerprint:
+                warnings.append(
+                    f"Pending restore {batch.batch_id} target content does not match the "
+                    f"recorded file; left untouched: {original_path}"
+                )
+                conflicts = True
+                continue
             try:
                 source_parent_fd, source_name = open_parent_and_name_fd(root_fd, parts)
                 dest_parent_fd, dest_name = open_parent_and_name_fd(batch_fd, parts, create=True)
@@ -1383,7 +1451,7 @@ def _reconcile_pending_quarantine(
     manifest: dict[str, Any],
     root: Path,
     batch_name: str,
-    known_tracks: Mapping[str, tuple[int, int, float]],
+    known_tracks: Mapping[str, _KnownTrack],
 ) -> tuple[list[str], bool]:
     warnings: list[str] = []
     clean = True
@@ -1433,6 +1501,13 @@ def _reconcile_pending_quarantine(
             warnings.append(f"Pending quarantine {batch_name}: {exc}")
             clean = False
             continue
+        if isinstance(raw_track_id, bool) or not isinstance(raw_track_id, int):
+            warnings.append(
+                f"Pending quarantine {batch_name} entry track id does not match the library; "
+                f"left untouched: {original_path}"
+            )
+            clean = False
+            continue
         track = known_tracks.get(original_path)
         if track is None:
             warnings.append(
@@ -1441,11 +1516,17 @@ def _reconcile_pending_quarantine(
             )
             clean = False
             continue
-        if raw_track_id is not None and (
-            not isinstance(raw_track_id, int) or raw_track_id != track[0]
-        ):
+        track_id, track_size, track_mtime, track_fingerprint = track
+        if raw_track_id != track_id:
             warnings.append(
                 f"Pending quarantine {batch_name} entry track id does not match the library; "
+                f"left untouched: {original_path}"
+            )
+            clean = False
+            continue
+        if not track_fingerprint:
+            warnings.append(
+                f"Pending quarantine {batch_name} library track has no stored fingerprint; "
                 f"left untouched: {original_path}"
             )
             clean = False
@@ -1496,6 +1577,38 @@ def _reconcile_pending_quarantine(
                 )
                 clean = False
                 continue
+            if (
+                float(raw_size) != float(track_size)
+                or float(raw_mtime) != track_mtime
+                or batch_snapshot.size != track_size
+                or batch_snapshot.mtime != track_mtime
+            ):
+                warnings.append(
+                    f"Pending quarantine {batch_name} entry does not match the library track; "
+                    f"left untouched: {original_path}"
+                )
+                clean = False
+                continue
+            fingerprint, fingerprint_error = _fingerprint_regular_file_at(
+                batch_fd,
+                parts,
+                str(batch_dir / relative),
+                expected_identity=snapshot_identity(batch_snapshot),
+            )
+            if fingerprint_error is not None:
+                warnings.append(
+                    f"Could not verify pending quarantine {batch_name} file "
+                    f"{original_path}: {fingerprint_error}; left untouched"
+                )
+                clean = False
+                continue
+            if fingerprint != track_fingerprint:
+                warnings.append(
+                    f"Pending quarantine {batch_name} file content does not match the library "
+                    f"track; left untouched: {original_path}"
+                )
+                clean = False
+                continue
             try:
                 source_parent_fd, source_name = open_parent_and_name_fd(batch_fd, parts)
                 dest_parent_fd, dest_name = open_parent_and_name_fd(root_fd, parts, create=True)
@@ -1543,36 +1656,40 @@ def _reconcile_pending_quarantine(
     return warnings, clean
 
 
-def reconcile_trash_batches(
+def reconcile_trash_batches_detailed(
     root: Path, db: Any, expected_root: RootIdentity | None = None
-) -> list[str]:
-    """Reconcile pending or orphan quarantine batches on service startup.
+) -> tuple[list[str], bool]:
+    """Reconcile quarantine batches and report unresolved pending recovery.
 
-    Database-backed batches use the recorded batch state and entries as the only
-    authority. Manifest entries never cause moves for those batches; manifest
-    mismatches and unexpected batch files are reported as warnings. Orphan
-    pending quarantine batches may only roll validated moves from quarantine back
-    to their original paths. Orphan pending restore or unknown states are left
+    Returns the warnings and whether any batch folder still carries a pending
+    quarantine or restore manifest that could not be resolved. Database-backed
+    batches use the recorded batch state and entries as the only authority.
+    Manifest entries never cause moves for those batches; manifest mismatches
+    and unexpected batch files are reported as warnings. Orphan pending
+    quarantine batches may only roll validated moves from quarantine back to
+    their original paths. Orphan pending restore or unknown states are left
     untouched, and no reconciliation path ever moves from the library root into
     quarantine or overwrites an existing file.
     """
     warnings: list[str] = []
     root = Path(root)
     with open_verified_root(root, expected_root) as (root_fd, _identity):
+        trash_fd: int | None = None
         try:
-            trash_fd = open_subdir_fd(root_fd, TRASH_DIR_PARTS)
-        except FileMissingError:
-            return warnings
-        except PathSafetyError as exc:
-            return [f"Skipping quarantine reconciliation: {exc}"]
-        try:
+            try:
+                trash_fd = open_subdir_fd(root_fd, TRASH_DIR_PARTS)
+            except FileMissingError:
+                return warnings, False
+            except PathSafetyError as exc:
+                return [f"Skipping quarantine reconciliation: {exc}"], True
             try:
                 names = sorted(os.listdir(trash_fd))
             except OSError as exc:
-                return [f"Could not list quarantine folder: {exc}"]
+                return [f"Could not list quarantine folder: {exc}"], True
             try:
-                known_tracks: Mapping[str, tuple[int, int, float]] = {
-                    track.path: (track.id, track.size, track.mtime) for track in db.all_tracks()
+                known_tracks: Mapping[str, _KnownTrack] = {
+                    track.path: (track.id, track.size, track.mtime, track.fingerprint)
+                    for track in db.all_tracks()
                 }
             except DatabaseError as exc:
                 known_tracks = {}
@@ -1680,7 +1797,34 @@ def reconcile_trash_batches(
                                 os.rmdir(name, dir_fd=trash_fd)
                 finally:
                     _close(batch_fd)
+            unresolved_pending = False
+            for name in names:
+                if not _BATCH_ID_PATTERN.fullmatch(name) or ".." in name:
+                    continue
+                check_fd: int | None = None
+                try:
+                    check_fd = open_child_dir_fd(trash_fd, name)
+                    manifest = _read_manifest_at(check_fd)
+                except (FileMissingError, PathSafetyError):
+                    continue
+                else:
+                    if manifest is not None and str(manifest.get("state") or "") in {
+                        "pending_quarantine",
+                        "pending_restore",
+                    }:
+                        unresolved_pending = True
+                finally:
+                    _close(check_fd)
+            return warnings, unresolved_pending
         finally:
-            _close(trash_fd)
-        _cleanup_empty_trash_parents(root_fd)
+            if trash_fd is not None:
+                _close(trash_fd)
+                _cleanup_empty_trash_parents(root_fd)
+
+
+def reconcile_trash_batches(
+    root: Path, db: Any, expected_root: RootIdentity | None = None
+) -> list[str]:
+    """Reconcile pending or orphan quarantine batches and return warnings."""
+    warnings, _unresolved_pending = reconcile_trash_batches_detailed(root, db, expected_root)
     return warnings

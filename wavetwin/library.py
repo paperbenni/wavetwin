@@ -78,7 +78,7 @@ from wavetwin.trash import (
     build_manifest,
     new_batch_name,
     quarantine_batch,
-    reconcile_trash_batches,
+    reconcile_trash_batches_detailed,
     restore_batch_files,
     trash_root_for,
 )
@@ -376,15 +376,26 @@ class LibraryService:
         self._forgotten = False
         self._reconcile_warnings: tuple[str, ...] = ()
         try:
-            self._reconcile_warnings = tuple(
-                reconcile_trash_batches(self.root, self.db, self._root_identity)
-            )
+            self._reconcile_trash_state()
         except (WaveTwinError, OSError):
             log.warning(
                 "Could not reconcile quarantine for library %s", self.library_id, exc_info=True
             )
-        for warning in self._reconcile_warnings:
+
+    def _reconcile_trash_state(self) -> bool:
+        """Reconcile quarantine state and update cached warnings.
+
+        Returns whether unresolved pending quarantine or restore recovery
+        remains, which must block scans before discovery or pruning.
+        """
+        warnings, unresolved_pending = reconcile_trash_batches_detailed(
+            self.root, self.db, self._root_identity
+        )
+        with self._lock:
+            self._reconcile_warnings = tuple(warnings)
+        for warning in warnings:
             log.warning("Quarantine reconciliation for %s: %s", self.library_id, warning)
+        return unresolved_pending
 
     def root_identity(self) -> RootIdentity:
         """Return the captured device/inode identity of the library root."""
@@ -514,6 +525,18 @@ class LibraryService:
 
     def _run_scan(self) -> None:
         try:
+            try:
+                unresolved_pending = self._reconcile_trash_state()
+            except (WaveTwinError, OSError) as exc:
+                message = f"Could not reconcile quarantine before scanning: {exc}"
+                with self._lock:
+                    self._reconcile_warnings = (message,)
+                raise LibraryError(message) from exc
+            if unresolved_pending:
+                raise LibraryError(
+                    "Scan aborted because quarantine recovery is still pending. "
+                    "Resolve the recovery warnings before scanning."
+                )
             outcome = run_scan(
                 self.db,
                 self.root,
