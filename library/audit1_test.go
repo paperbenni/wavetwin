@@ -831,7 +831,7 @@ func TestRestoreRaceNeverOverwritesTargetAndRollsBack(t *testing.T) {
 	}
 	t.Cleanup(func() { movePathHook = nil })
 	_, err = service.RestoreBatch(confirmed.BatchID)
-	if CodeOf(err) != CodeRestoreConflict || !containsConflict(err, "Destination already exists") {
+	if CodeOf(err) != CodeRestoreConflict || !containsConflict(err, attackerPath) {
 		t.Fatalf("expected restore conflict, got %v conflicts=%v", err, ConflictsOf(err))
 	}
 	if calls < 1 {

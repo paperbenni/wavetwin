@@ -969,7 +969,7 @@ func TestRestoreConflictWhenDatabasePathOccupied(t *testing.T) {
 	}
 	raw.Close()
 	_, err = service.RestoreBatch(confirmed.BatchID)
-	if CodeOf(err) != CodeRestoreConflict || !containsConflict(err, "already in the library") {
+	if CodeOf(err) != CodeRestoreConflict || !containsConflict(err, filepath.Join(service.root, "copy2.ogg")) {
 		t.Fatalf("expected db path conflict, got %v conflicts=%v", err, ConflictsOf(err))
 	}
 	batch, _ := service.GetTrashBatch(confirmed.BatchID)

@@ -51,9 +51,9 @@ Keep this access key private. Anyone with it can open and change libraries while
 Data folder: /home/you/.local/share/wavetwin
 ```
 
-The key is printed only in that startup line and is never written to logs or the data folder. Opening the key URL unlocks the browser for 7 days with an HttpOnly, SameSite=Lax session cookie that gains the Secure attribute on HTTPS or behind an `X-Forwarded-Proto: https` proxy. Sessions can be locked with Logout and are stored in memory, so restarting the server requires entering the new key. With `--no-auth`, the server prints a warning instead of a key.
+The key is printed only in that startup line and is never written to logs, session storage or the data folder. Opening the key URL handles the key before the framework session starts, sets the session cookie and redirects to a clean URL without the key. It unlocks the browser for 7 days with an HttpOnly, SameSite=Lax session cookie that gains the Secure attribute on direct HTTPS or when HTTPS is forwarded by a trusted proxy listed in `TRUSTED_PROXIES`. Forwarded headers from direct peers are ignored by default. Sessions can be locked with Logout and are stored in memory, so restarting the server requires entering the new key. With `--no-auth`, the server prints a warning instead of a key.
 
-The app runs on a fresh data folder and a fresh checkout without a separate migrate step. A missing `APP_KEY` gets an ephemeral per-process key; set `APP_KEY` in `.env` if you want stable encrypted cookies across restarts. Copy `.env.example` to `.env` to configure optional settings.
+The app runs on a fresh data folder and a fresh checkout without a separate migrate step. A missing `APP_KEY` gets an ephemeral per-process key; set `APP_KEY` in `.env` if you want stable encrypted cookies across restarts. Copy `.env.example` to `.env` to configure optional settings. The example and built-in defaults use `APP_ENV=production` and `APP_DEBUG=false` so server errors do not expose stack traces, source paths or query strings. Enable `APP_DEBUG=true` only for local server or frontend debugging.
 
 ## CLI scan
 
@@ -75,6 +75,7 @@ The app runs on a fresh data folder and a fresh checkout without a separate migr
 
 ## Safety guarantees
 
+- Unauthenticated pages, error pages and unknown routes never receive library metadata or open libraries. Public routes are an explicit allowlist and protected API routes share the same gate.
 - Full length Chromaprint fingerprints (`fpcalc -length 0 -raw -json`) and FFmpeg metadata (`ffprobe`) run on validated open file descriptors where the platform supports it.
 - Similarity uses a SequenceMatcher-compatible algorithm (including autojunk behavior), with a 0.60 quick ratio prefilter, strict more-than-0.80 ratio and 3.0 second duration tolerance.
 - Library roots are identity checked (device and inode), walked through directory descriptors without following symlinks, and only regular files inside the root are read.
@@ -124,8 +125,10 @@ go run . web --data-dir /tmp/wavetwin-dev --port 8765
 
 ## Deployment
 
-Ship the `wavetwin` binary, `public/` (including `public/build/`), and a writable `storage/` directory. Set `WAVETWIN_DATA_DIR` (or pass `--data-dir`) to the desired library data location, and optionally provide `.env` for `APP_KEY`, `APP_URL` and logging settings. The server listens on `127.0.0.1:8765` by default; use a reverse proxy or tunnel for remote access and keep the access key private. When TLS terminates at a proxy, forward `X-Forwarded-Proto: https` so session cookies get the Secure attribute.
+Ship the `wavetwin` binary, `public/` (including `public/build/`), and a writable `storage/` directory. Set `WAVETWIN_DATA_DIR` (or pass `--data-dir`) to the desired library data location, and optionally provide `.env` for `APP_KEY`, `APP_URL` and logging settings. The server listens on `127.0.0.1:8765` by default; use a reverse proxy or tunnel for remote access and keep the access key private.
+
+Set `APP_URL` to the public URL when using a tunnel or reverse proxy so host checks accept its Host header. If the public host differs from `APP_URL`, list it in `TRUSTED_HOSTS` (comma-separated host names or `*.example.com` patterns). When TLS terminates at a proxy, list the proxy address or CIDR range in `TRUSTED_PROXIES` so its `X-Forwarded-Proto: https` header is trusted and session cookies get the Secure attribute. Do not use `*` for `TRUSTED_PROXIES`; wildcard proxy trust is rejected.
 
 ## License
 
-Wave Twin is open-source software licensed under the MIT license. See `LICENSE`.
+Wave Twin is open-source software licensed under the GNU General Public License v2.0. See `LICENSE`.

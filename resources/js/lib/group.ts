@@ -61,7 +61,7 @@ export function keeperValidity(
     }
 
     if (pairs.length === 0) {
-        return { valid: true, unmatched: [] };
+        return { valid: false, unmatched: others };
     }
 
     const unmatched = others.filter((copy) => {

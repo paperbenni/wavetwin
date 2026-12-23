@@ -275,3 +275,67 @@ func TestRealFullLengthFingerprintsSeparateLongTails(t *testing.T) {
 func similarityDirect(a []int64, durA float64, b []int64, durB float64) bool {
 	return fingerprintsDirectMatch(a, durA, b, durB)
 }
+
+func TestScanKeepsTracksAndPairsWhenDiscoveryHasUnreadableFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 000 folders are still readable as root")
+	}
+	useFakeAudio(t)
+	manager, _ := testManager(t)
+	root := filepath.Join(t.TempDir(), "music")
+	service, ids := seedLibrary(t, manager, root, []seedSpec{
+		{Relative: "keeper.flac", Fingerprint: testFP, Duration: 10, Codec: "flac"},
+		{Relative: "locked/copy.flac", Fingerprint: testFP, Duration: 10, Codec: "flac"},
+	})
+	pair := [2]int64{ids["keeper.flac"], ids["locked/copy.flac"]}
+	if _, err := service.db.AddFalsePositives([][2]int64{pair}, testNowISO()); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(service.root, "locked")
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	outcome, err := RunScan(service.db, service.root, nil, &service.rootIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outcome.DiscoveryErrors) == 0 {
+		t.Fatal("expected a discovery warning for the unreadable folder")
+	}
+	if outcome.Pruned != 0 {
+		t.Fatalf("unreadable folder must not prune tracks, pruned = %d", outcome.Pruned)
+	}
+	tracks, err := service.db.AllTracks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundLocked := false
+	for _, track := range tracks {
+		if track.Path == filepath.Join(service.root, "locked", "copy.flac") {
+			foundLocked = true
+		}
+	}
+	if !foundLocked {
+		t.Fatalf("track under unreadable folder was pruned: %+v", tracks)
+	}
+	pairs, err := service.db.FalsePositivePairs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pairs[pair]; !ok {
+		t.Fatalf("false positive pair under unreadable folder was pruned: %v", pairs)
+	}
+	if _, err := os.Stat(filepath.Join(service.root, "locked", "copy.flac")); err != nil {
+		// The directory is unreadable even for stat, but verify via the root
+		// before cleanup restores permissions.
+		if os.Geteuid() != 0 {
+			// Stat of the file requires execute permission on the folder, so a
+			// permission error is expected and proves the file was not moved.
+			if !os.IsPermission(err) {
+				t.Fatalf("unexpected stat error for hidden file: %v", err)
+			}
+		}
+	}
+}

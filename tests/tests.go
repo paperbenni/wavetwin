@@ -3,6 +3,7 @@ package tests
 import (
 	"testing"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/laraveltest"
 
 	"app/bootstrap"
@@ -10,6 +11,18 @@ import (
 
 func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 	t.Helper()
+	return NewWithOptions(t, nil, with...)
+}
+
+// NewWithOptions lets a test adjust the application options before the test
+// client builds the app.
+func NewWithOptions(t testing.TB, change func(*laravel.Options), with ...laraveltest.Option) *laraveltest.Client {
+	t.Helper()
+
+	options := bootstrap.Options()
+	if change != nil {
+		change(&options)
+	}
 
 	with = append([]laraveltest.Option{
 		laraveltest.Env(map[string]string{
@@ -32,5 +45,5 @@ func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 		laraveltest.RefreshDatabase,
 	}, with...)
 
-	return laraveltest.New(t, bootstrap.Options(), with...)
+	return laraveltest.New(t, options, with...)
 }

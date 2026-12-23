@@ -3,13 +3,16 @@ package feature_test
 import (
 	"testing"
 
-	laravel "go.laravel.com"
-
 	"app/tests"
 )
 
-func TestTheAPIReportsLaravelsVersion(t *testing.T) {
+func TestTheAPIVersionDemoRouteIsRemovedAndAPIGroupIsGated(t *testing.T) {
 	client := tests.New(t)
 
-	client.GetJSON("/api/version").AssertOK().AssertJSON(map[string]string{"laravel": laravel.Version})
+	unauth := client.GetJSON("/api/version")
+	unauth.AssertUnauthorized()
+	unauth.AssertJSONPath("message", "Unauthorized")
+
+	login(t, client)
+	client.GetJSON("/api/version").AssertNotFound().AssertJSONPath("message", "Not Found")
 }

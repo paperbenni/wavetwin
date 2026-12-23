@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,8 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/laraveltest"
+
 	"app/library"
 	"app/services"
+	"app/tests"
 )
 
 func TestHomeBrowseOpenScanAndForget(t *testing.T) {
@@ -412,7 +416,7 @@ func TestPlanConfirmFailureRestoreAndNoticeFlows(t *testing.T) {
 	conflict.AssertRedirect(libraryURL(libraryID) + "/removed").AssertOK().AssertInertia("Library/Removed")
 	conflict.AssertFlash("restoreResult.status", "conflict")
 	conflict.AssertFlash("restoreResult.batchId", batchID)
-	conflict.AssertFlash("restoreResult.conflicts.0", "Destination already exists: "+removalPath)
+	conflict.AssertFlash("restoreResult.conflicts.0", removalPath)
 	if _, err := os.Stat(quarantinePath); err != nil {
 		t.Fatalf("conflict moved quarantined file: %v", err)
 	}
@@ -476,7 +480,7 @@ func TestPlanConfirmFailureRestoreAndNoticeFlows(t *testing.T) {
 	fromLibraryConflict.AssertFlash("libraryNotice.type", "restored")
 	fromLibraryConflict.AssertFlash("libraryNotice.status", "conflict")
 	fromLibraryConflict.AssertFlash("libraryNotice.batchId", nextBatch)
-	fromLibraryConflict.AssertFlash("libraryNotice.conflicts.0", "Destination already exists: "+nextRemovalPath)
+	fromLibraryConflict.AssertFlash("libraryNotice.conflicts.0", nextRemovalPath)
 	if data, err := os.ReadFile(nextRemovalPath); err != nil || string(data) != "conflict" {
 		t.Fatalf("conflict file changed on library restore: %q %v", data, err)
 	}
@@ -598,3 +602,208 @@ func TestScanWhileRunningAndUnknownRestoreBatch(t *testing.T) {
 
 var _ = time.Second
 var _ = strings.TrimSpace
+
+func TestConfirmCommitThenRaiseReturnsSuccessHTTP(t *testing.T) {
+	cases := []struct {
+		name string
+		hook func() error
+	}{
+		{"error", func() error { return errors.New("commit raised after write") }},
+		{"panic", func() error { panic("commit panic after write") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newLoggedInClient(t)
+			root := duplicateFixture(t)
+			service, analysis := openScannedLibrary(t, client, root)
+			libraryID := service.ID()
+			group := analysis.Groups[0]
+			keeperID := group.RecommendedKeeperID
+			var removalTrack library.Track
+			for _, track := range group.Tracks {
+				if track.ID != keeperID {
+					removalTrack = track
+				}
+			}
+			if removalTrack.ID == 0 {
+				t.Fatal("expected removable copy")
+			}
+
+			planRes := client.Post(groupURL(libraryID, group.ID)+"/plans", url.Values{
+				"keeper_track_id": {strconv.FormatInt(keeperID, 10)},
+			})
+			planRes.AssertOK().AssertInertia("Library/Review")
+			token := planRes.Prop[string]("plan.token")
+			phrase := planRes.Prop[string]("plan.phrase")
+
+			service.SetPostCommitHookForTests(tc.hook)
+			confirmed := client.Post(libraryURL(libraryID)+"/removals/"+token, url.Values{"phrase": {phrase}})
+			confirmed.AssertRedirect(libraryURL(libraryID)).AssertOK().AssertInertia("Library/Index")
+			confirmed.AssertFlash("libraryNotice.type", "removed")
+			confirmed.AssertFlash("libraryNotice.fileCount", 1)
+			batchID := confirmed.Flash[string]("libraryNotice.batchId")
+			if batchID == "" {
+				t.Fatal("commit-then-raise success notice missing batchId")
+			}
+			if _, err := os.Stat(removalTrack.Path); !os.IsNotExist(err) {
+				t.Fatalf("removed file still present after commit-then-raise: %v", err)
+			}
+			batch, err := service.GetTrashBatch(batchID)
+			if err != nil || batch == nil || batch.State != "quarantined" {
+				t.Fatalf("committed batch missing: batch=%+v err=%v", batch, err)
+			}
+		})
+	}
+}
+
+func TestRestoreCommitThenRaiseReturnsSuccessHTTP(t *testing.T) {
+	cases := []struct {
+		name string
+		hook func() error
+	}{
+		{"error", func() error { return errors.New("restore raised after write") }},
+		{"panic", func() error { panic("restore panic after write") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newLoggedInClient(t)
+			root := duplicateFixture(t)
+			service, analysis := openScannedLibrary(t, client, root)
+			libraryID := service.ID()
+			group := analysis.Groups[0]
+			keeperID := group.RecommendedKeeperID
+			var removalTrack library.Track
+			for _, track := range group.Tracks {
+				if track.ID != keeperID {
+					removalTrack = track
+				}
+			}
+			if removalTrack.ID == 0 {
+				t.Fatal("expected removable copy")
+			}
+
+			planRes := client.Post(groupURL(libraryID, group.ID)+"/plans", url.Values{
+				"keeper_track_id": {strconv.FormatInt(keeperID, 10)},
+			})
+			planRes.AssertOK().AssertInertia("Library/Review")
+			token := planRes.Prop[string]("plan.token")
+			phrase := planRes.Prop[string]("plan.phrase")
+			confirmed := client.Post(libraryURL(libraryID)+"/removals/"+token, url.Values{"phrase": {phrase}})
+			confirmed.AssertRedirect(libraryURL(libraryID))
+			confirmed.AssertFlash("libraryNotice.type", "removed")
+			batchID := confirmed.Flash[string]("libraryNotice.batchId")
+			if batchID == "" {
+				t.Fatal("removal notice missing batchId")
+			}
+
+			service.SetPostCommitHookForTests(tc.hook)
+			restored := client.Post(libraryURL(libraryID)+"/batches/"+batchID+"/restore", url.Values{"from": {"removed"}})
+			restored.AssertRedirect(libraryURL(libraryID) + "/removed").AssertOK().AssertInertia("Library/Removed")
+			restored.AssertFlash("restoreResult.status", "restored")
+			restored.AssertFlash("restoreResult.batchId", batchID)
+			restored.AssertFlash("restoreResult.fileCount", 1)
+			if _, err := os.Stat(removalTrack.Path); err != nil {
+				t.Fatalf("restored file missing after commit-then-raise: %v", err)
+			}
+			batch, err := service.GetTrashBatch(batchID)
+			if err != nil || batch == nil || batch.State != "restored" {
+				t.Fatalf("committed restore batch state mismatch: batch=%+v err=%v", batch, err)
+			}
+		})
+	}
+}
+
+func TestConfirmOnUnavailableRootConsumesTokenAndReturns422(t *testing.T) {
+	client := newLoggedInClient(t)
+	root := duplicateFixture(t)
+	service, analysis := openScannedLibrary(t, client, root)
+	libraryID := service.ID()
+	group := analysis.Groups[0]
+	keeperID := group.RecommendedKeeperID
+
+	planRes := client.Post(groupURL(libraryID, group.ID)+"/plans", url.Values{
+		"keeper_track_id": {strconv.FormatInt(keeperID, 10)},
+	})
+	planRes.AssertOK().AssertInertia("Library/Review")
+	token := planRes.Prop[string]("plan.token")
+	phrase := planRes.Prop[string]("plan.phrase")
+
+	backup := service.Root() + "-unavailable"
+	if err := os.Rename(service.Root(), backup); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Rename(backup, service.Root()) })
+
+	failed := client.Post(libraryURL(libraryID)+"/removals/"+token, url.Values{"phrase": {phrase}})
+	failed.AssertUnprocessable().AssertInertia("Library/Review")
+	failed.AssertProp("plan", nil)
+	failed.AssertProp("unavailable", nil)
+	if code := failed.Prop[string]("failure.code"); code == "" {
+		t.Fatal("confirm on unavailable root must return a mapped failure code")
+	}
+	if message := failed.Prop[string]("failure.message"); !strings.Contains(strings.ToLower(message), "moved") {
+		t.Fatalf("confirm failure message should say files were not moved: %q", message)
+	}
+	if _, err := os.Stat(filepath.Join(backup, "originals", "keeper.wav")); err != nil {
+		t.Fatalf("unavailable root check lost keeper file: %v", err)
+	}
+
+	if err := os.Rename(backup, service.Root()); err != nil {
+		t.Fatal(err)
+	}
+	used := client.Get(libraryURL(libraryID) + "/removals/" + token).AssertOK().AssertInertia("Library/Review")
+	used.AssertProp("plan", nil)
+	used.AssertProp("unavailable.code", "plan_used")
+	again := client.Post(libraryURL(libraryID)+"/removals/"+token, url.Values{"phrase": {phrase}})
+	again.AssertUnprocessable().AssertInertia("Library/Review")
+	again.AssertProp("failure.code", "plan_used")
+}
+
+func TestQuarantinedMissingFileWarningReachesLibraryPage(t *testing.T) {
+	dataDir := t.TempDir()
+	client := tests.New(t, laraveltest.Env(map[string]string{"WAVETWIN_DATA_DIR": dataDir}))
+	login(t, client)
+	root := duplicateFixture(t)
+	service, analysis := openScannedLibrary(t, client, root)
+	libraryID := service.ID()
+	group := analysis.Groups[0]
+	keeperID := group.RecommendedKeeperID
+
+	planRes := client.Post(groupURL(libraryID, group.ID)+"/plans", url.Values{
+		"keeper_track_id": {strconv.FormatInt(keeperID, 10)},
+	})
+	planRes.AssertOK().AssertInertia("Library/Review")
+	token := planRes.Prop[string]("plan.token")
+	phrase := planRes.Prop[string]("plan.phrase")
+	confirmed := client.Post(libraryURL(libraryID)+"/removals/"+token, url.Values{"phrase": {phrase}})
+	confirmed.AssertRedirect(libraryURL(libraryID))
+	batchID := confirmed.Flash[string]("libraryNotice.batchId")
+	if batchID == "" {
+		t.Fatal("removal notice missing batchId")
+	}
+	batchDir := filepath.Join(service.Root(), ".wavetwin", "trash", batchID)
+	var quarantined string
+	err := filepath.Walk(batchDir, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.IsDir() || info.Name() == "manifest.json" {
+			return nil
+		}
+		quarantined = path
+		return nil
+	})
+	if err != nil || quarantined == "" {
+		t.Fatalf("could not locate quarantined file: %q %v", quarantined, err)
+	}
+	if err := os.Remove(quarantined); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh := tests.New(t, laraveltest.Env(map[string]string{"WAVETWIN_DATA_DIR": dataDir}))
+	login(t, fresh)
+	index := fresh.Get(libraryURL(libraryID)).AssertOK().AssertInertia("Library/Index")
+	if !strings.Contains(index.Body, "Quarantined file is missing") {
+		t.Fatalf("library page did not surface recovery warning: %s", index.Body)
+	}
+}

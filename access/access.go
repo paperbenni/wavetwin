@@ -226,7 +226,7 @@ func SanitizeNext(value string) string {
 	if parsed.Scheme != "" || parsed.Host != "" {
 		return "/"
 	}
-	if parsed.Path == "/logout" {
+	if parsed.Path == "/logout" || parsed.Path == "/login" {
 		return "/"
 	}
 	return value

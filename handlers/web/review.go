@@ -9,6 +9,7 @@ import (
 	fw "go.laravel.com/web"
 
 	"app/library"
+	"app/services"
 )
 
 type confirmForm struct {
@@ -177,21 +178,40 @@ func ReviewShow(r *fw.Request) *fw.Response {
 }
 
 // ReviewConfirm consumes the plan and moves the reviewed files to quarantine.
+// It deliberately loads the library without checking root availability first:
+// a confirmation attempt must consume the token even when the library folder
+// is unavailable, then return a 422 failure state without moving files.
 func ReviewConfirm(r *fw.Request) *fw.Response {
 	id := r.PathValue("id")
 	token := r.PathValue("token")
-	ctx, stop := loadLibrary(r, id, "Library/Review")
-	if stop != nil {
-		return stop
+	service, entry, err := services.From(r).GetLibrary(id)
+	if entry == nil && service == nil {
+		if err != nil {
+			return renderErrorPage(r, http.StatusInternalServerError, plainMessage(err))
+		}
+		return libraryNotFound(r)
+	}
+
+	ctx := &libraryContext{service: service}
+	if entry != nil {
+		ctx.entry = *entry
 	}
 
 	var form confirmForm
-	if err := r.BindInto(&form); err != nil {
+	if bindErr := r.BindInto(&form); bindErr != nil {
 		// Any confirmation attempt consumes the token, even with unreadable input.
 		form.Phrase = ""
 	}
 
-	result, err := ctx.service.ConfirmPlan(token, form.Phrase)
+	if service == nil {
+		code, message := confirmFailure(err)
+		return reviewResponse(r, ctx, nil, nil, map[string]any{
+			"code":    code,
+			"message": ensureNotMovedMessage(message),
+		}, http.StatusUnprocessableEntity)
+	}
+
+	result, err := service.ConfirmPlan(token, form.Phrase)
 	if err == nil {
 		flashLibraryNotice(r, map[string]any{
 			"type":       "removed",
@@ -209,11 +229,20 @@ func ReviewConfirm(r *fw.Request) *fw.Response {
 	}, http.StatusUnprocessableEntity)
 }
 
-func confirmFailure(err error) (string, string) {
-	message := plainMessage(err)
+func ensureNotMovedMessage(message string) string {
+	message = strings.TrimSpace(message)
 	if message == "" {
-		message = "The removal could not be completed. No files were moved."
+		return "The removal could not be completed. No files were moved."
 	}
+	lower := strings.ToLower(message)
+	if strings.Contains(lower, "no files were moved") || strings.Contains(lower, "nothing was moved") || strings.Contains(lower, "files were not moved") {
+		return message
+	}
+	return message + " No files were moved."
+}
+
+func confirmFailure(err error) (string, string) {
+	message := ensureNotMovedMessage(plainMessage(err))
 	switch library.CodeOf(err) {
 	case library.CodePhraseMismatch:
 		return "phrase_mismatch", message

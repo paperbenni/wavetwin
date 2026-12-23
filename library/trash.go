@@ -647,7 +647,10 @@ func quarantineInner(st *quarantineState, entries []TrashEntry, manifest map[str
 				st.committed = true
 				if known && persisted {
 					st.repairManifest(trashStateQuarantined)
+					log.Printf("Quarantine commit for %s raised after the database commit; keeping the committed batch.", st.batchID)
+					return nil
 				}
+				// The commit outcome is unknown: leave files in place for reconciliation.
 				panic(commitPanic)
 			}
 			// Not persisted: panic after rollback.
@@ -660,9 +663,9 @@ func quarantineInner(st *quarantineState, entries []TrashEntry, manifest map[str
 		}
 		if persisted {
 			st.committed = true
-			st.passthroughErr = true
 			st.repairManifest(trashStateQuarantined)
-			return commitErr
+			log.Printf("Quarantine commit for %s returned an error after the database commit; keeping the committed batch: %v", st.batchID, commitErr)
+			return nil
 		}
 		return &Error{Code: CodeTrash, Message: "Could not record the removal in the library database; all files were moved back.", Err: commitErr}
 	}
@@ -1007,7 +1010,7 @@ func preflightRestoreTarget(rootFD int, root string, parts []string, conflicts *
 	defer closeFD(parentFD)
 	info, err := StatChild(parentFD, parts[len(parts)-1])
 	if err == nil && info != nil {
-		*conflicts = append(*conflicts, "Destination already exists: "+target)
+		*conflicts = append(*conflicts, target)
 	}
 }
 
@@ -1115,7 +1118,10 @@ func restoreInner(st *restoreState, batch TrashBatch, commit func() error, extra
 				st.committed = true
 				if known && persisted {
 					st.repairManifest(trashStateRestored)
+					log.Printf("Restore commit for %s raised after the database commit; keeping the committed restore.", st.batchID)
+					return nil
 				}
+				// The commit outcome is unknown: leave files in place for reconciliation.
 				panic(commitPanic)
 			}
 			panic(commitPanic)
@@ -1127,9 +1133,9 @@ func restoreInner(st *restoreState, batch TrashBatch, commit func() error, extra
 		}
 		if persisted {
 			st.committed = true
-			st.passthroughErr = true
 			st.repairManifest(trashStateRestored)
-			return commitErr
+			log.Printf("Restore commit for %s returned an error after the database commit; keeping the committed restore: %v", st.batchID, commitErr)
+			return nil
 		}
 		return &Error{Code: CodeRestore, Message: "Could not record the restore in the library database; all files were returned to quarantine.", Err: commitErr}
 	}
@@ -1198,7 +1204,7 @@ func restoreMoveOne(st *restoreState, item preflightEntry) error {
 	}
 	if existing != nil {
 		return restoreConflictError("Cannot restore this batch. Nothing was moved.", []string{
-			"Destination already exists: " + entry.OriginalPath,
+			entry.OriginalPath,
 		})
 	}
 	expected := item.identity
@@ -1216,13 +1222,13 @@ func restoreMoveOne(st *restoreState, item preflightEntry) error {
 	if err != nil {
 		if errors.Is(err, unix.EEXIST) {
 			return restoreConflictError("Cannot restore this batch. Nothing was moved.", []string{
-				"Destination already exists: " + entry.OriginalPath,
+				entry.OriginalPath,
 			})
 		}
 		var linkErr *os.LinkError
 		if errors.As(err, &linkErr) && errors.Is(linkErr.Err, unix.EEXIST) {
 			return restoreConflictError("Cannot restore this batch. Nothing was moved.", []string{
-				"Destination already exists: " + entry.OriginalPath,
+				entry.OriginalPath,
 			})
 		}
 		return restoreError("Restore failed: " + err.Error())
@@ -1395,6 +1401,16 @@ func compareManifestEntries(manifest map[string]any, batch TrashBatch, root stri
 				continue
 			}
 		}
+		if rawSize, hasSize := manifestNumber(entryMap, "size"); hasSize && rawSize != float64(entry.Size) {
+			warnings = append(warnings, fmt.Sprintf("Manifest for batch %s entry %s has a different size than the database; repaired.", batchName, relative))
+			mismatch = true
+			continue
+		}
+		if rawMtime, hasMtime := manifestNumber(entryMap, "mtime"); hasMtime && rawMtime != entry.Mtime {
+			warnings = append(warnings, fmt.Sprintf("Manifest for batch %s entry %s has a different modification time than the database; repaired.", batchName, relative))
+			mismatch = true
+			continue
+		}
 		if _, duplicate := seen[relative]; duplicate {
 			warnings = append(warnings, fmt.Sprintf("Manifest for batch %s lists %s more than once; ignored.", batchName, relative))
 			mismatch = true
@@ -1414,6 +1430,35 @@ func compareManifestEntries(manifest map[string]any, batch TrashBatch, root stri
 		mismatch = true
 	}
 	return warnings, mismatch
+}
+
+func verifyQuarantinedBatchFiles(batchFD int, batch TrashBatch, root string) []string {
+	warnings := []string{}
+	batchDir := filepath.Join(TrashRootFor(root), batch.BatchID)
+	for _, entry := range batch.Entries {
+		parts, err := ValidateRelativePath(entry.RelativePath)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("Quarantined file path is unsafe for batch %s: %s", batch.BatchID, entry.RelativePath))
+			continue
+		}
+		display := filepath.Join(append([]string{batchDir}, parts...)...)
+		snapshot, err := InspectBeneathRootFD(batchFD, parts, display)
+		if err != nil {
+			if CodeOf(err) == CodeFileMissing {
+				warnings = append(warnings, fmt.Sprintf("Quarantined file is missing for batch %s: %s", batch.BatchID, display))
+			} else {
+				warnings = append(warnings, fmt.Sprintf("Quarantined file cannot be verified for batch %s: %s", batch.BatchID, err.Error()))
+			}
+			continue
+		}
+		if snapshot.Size != entry.Size {
+			warnings = append(warnings, fmt.Sprintf("Quarantined file changed size for batch %s: %s", batch.BatchID, display))
+		}
+		if snapshot.Mtime != entry.Mtime {
+			warnings = append(warnings, fmt.Sprintf("Quarantined file changed modification time for batch %s: %s", batch.BatchID, display))
+		}
+	}
+	return warnings
 }
 
 func collectBatchExtraPaths(batchFD int, expected map[string]struct{}) []string {
@@ -1556,6 +1601,10 @@ func reconcilePendingRestoreDB(rootFD, batchFD int, batch TrashBatch, root strin
 		}
 		batchMissing := CodeOf(batchErr) == CodeFileMissing
 		if rootMissing || rootSnapshot.Path == "" {
+			if batchMissing || batchSnapshot.Path == "" {
+				warnings = append(warnings, fmt.Sprintf("Pending restore %s file is missing from both the library and quarantine: %s", batch.BatchID, originalPath))
+				conflicts = true
+			}
 			continue
 		}
 		if !batchMissing && batchSnapshot.Path != "" {
@@ -1826,10 +1875,35 @@ func ReconcileTrashBatchesDetailed(root string, db ReconcileStore, expectedRoot 
 	}
 	defer rootHandle.Close()
 	rootFD := rootHandle.FD
+	var allBatches []TrashBatch
+	trackInspectionFailed := false
+	if lister, ok := db.(interface {
+		ListTrashBatches() ([]TrashBatch, error)
+	}); ok {
+		listed, batchListErr := lister.ListTrashBatches()
+		if batchListErr != nil {
+			trackInspectionFailed = true
+			warnings = append(warnings, fmt.Sprintf("Could not list recorded quarantine batches: %s", batchListErr.Error()))
+		} else {
+			allBatches = listed
+		}
+	}
+	missingBatchFolderWarnings := func(seen map[string]struct{}) {
+		for _, batch := range allBatches {
+			if batch.State != trashStateQuarantined {
+				continue
+			}
+			if _, ok := seen[batch.BatchID]; ok {
+				continue
+			}
+			warnings = append(warnings, fmt.Sprintf("Quarantine batch folder is missing for batch %s: %s", batch.BatchID, filepath.Join(TrashRootFor(root), batch.BatchID)))
+		}
+	}
 	trashFD, err := OpenSubdirFD(rootFD, []string{".wavetwin", "trash"}, false, nil, nil)
 	if err != nil {
 		if CodeOf(err) == CodeFileMissing {
-			return warnings, false, nil
+			missingBatchFolderWarnings(map[string]struct{}{})
+			return warnings, trackInspectionFailed, nil
 		}
 		return []string{"Skipping quarantine reconciliation: " + err.Error()}, true, nil
 	}
@@ -1842,7 +1916,6 @@ func ReconcileTrashBatchesDetailed(root string, db ReconcileStore, expectedRoot 
 		return []string{"Could not list quarantine folder: " + err.Error()}, true, nil
 	}
 	knownTracks := map[string]knownTrack{}
-	trackInspectionFailed := false
 	if tracks, err := db.AllTracks(); err != nil {
 		trackInspectionFailed = true
 		warnings = append(warnings, fmt.Sprintf("Could not inspect library tracks for quarantine reconciliation: %s", err.Error()))
@@ -1852,6 +1925,7 @@ func ReconcileTrashBatchesDetailed(root string, db ReconcileStore, expectedRoot 
 		}
 	}
 	batchStates := map[string]*string{}
+	seenBatches := map[string]struct{}{}
 	dbFailedNames := map[string]struct{}{}
 	for _, name := range names {
 		if ValidateBatchID(name) != nil {
@@ -1863,6 +1937,7 @@ func ReconcileTrashBatchesDetailed(root string, db ReconcileStore, expectedRoot 
 			warnings = append(warnings, fmt.Sprintf("Unexpected non-folder entry in quarantine: %s", name))
 			continue
 		}
+		seenBatches[name] = struct{}{}
 		batchClosed := false
 		func() {
 			defer func() {
@@ -1921,6 +1996,7 @@ func ReconcileTrashBatchesDetailed(root string, db ReconcileStore, expectedRoot 
 						if !conflicts {
 							canonical := canonicalManifest(manifest, *batch, trashStateQuarantined)
 							warnings = append(warnings, writeReconciledManifest(batchFD, canonical, name)...)
+							warnings = append(warnings, verifyQuarantinedBatchFiles(batchFD, *batch, root)...)
 						}
 					} else {
 						if state != trashStateQuarantined && state != trashStatePending {
@@ -1930,6 +2006,7 @@ func ReconcileTrashBatchesDetailed(root string, db ReconcileStore, expectedRoot 
 							canonical := canonicalManifest(manifest, *batch, trashStateQuarantined)
 							warnings = append(warnings, writeReconciledManifest(batchFD, canonical, name)...)
 						}
+						warnings = append(warnings, verifyQuarantinedBatchFiles(batchFD, *batch, root)...)
 					}
 				default:
 					warnings = append(warnings, fmt.Sprintf("Batch %s has unexpected database state %s; left untouched.", name, formatState(batch.State)))
@@ -1958,6 +2035,7 @@ func ReconcileTrashBatchesDetailed(root string, db ReconcileStore, expectedRoot 
 			}
 		}()
 	}
+	missingBatchFolderWarnings(seenBatches)
 	unresolvedPending := trackInspectionFailed
 	for _, name := range names {
 		if ValidateBatchID(name) != nil {

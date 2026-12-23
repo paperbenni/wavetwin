@@ -2,7 +2,7 @@ import { Link, router } from '@inertiajs/react';
 import { Check, CheckCircle2, CircleAlert, Loader2, Undo2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button, buttonVariants } from '@/components/ui/button';
-import { countLabel, ensurePeriod, formatBytes } from '@/lib/format';
+import { countLabel, ensureNotMovedNotice, formatBytes } from '@/lib/format';
 import type { LibraryNotice } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -166,7 +166,7 @@ export function LibraryNoticePanel({ libraryId, notice, signature, onDismiss }: 
     const body =
         notice.status === 'conflict'
             ? 'No files were moved. These paths already exist:'
-            : `${ensurePeriod(notice.message, 'The files could not be restored')} No files were moved.`;
+            : ensureNotMovedNotice(notice.message, 'The files could not be restored');
 
     return (
         <div

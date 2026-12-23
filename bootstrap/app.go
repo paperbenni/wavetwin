@@ -1,10 +1,12 @@
 package bootstrap
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -13,22 +15,32 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/inertia"
+	"go.laravel.com/middleware"
 
-	webhandlers "app/handlers/web"
-
+	"app/access"
 	"app/commands"
 	"app/database/migrations"
 	"app/database/schema"
 	"app/database/seeders"
+	webhandlers "app/handlers/web"
 	"app/models"
 	"app/resources"
 	"app/routes"
 	"app/services"
 )
 
+type runtimeSettings struct {
+	trustedProxies []string
+	trustedHosts   []string
+}
+
 func Options() laravel.Options {
+	var settings runtimeSettings
 	return laravel.Options{
-		Configure: configure,
+		Configure: func(cfg *config.Config, env *config.Env) {
+			configure(cfg, env)
+			settings = settingsFromEnv(env)
+		},
 		Routes: laravel.Routes{
 			Web:    routes.Web,
 			API:    routes.API,
@@ -36,11 +48,17 @@ func Options() laravel.Options {
 			Health: "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-			if len(m.Proxies) == 0 {
-				m.Proxies = []string{"*"}
+			// Never trust forwarded headers from peers unless an explicit
+			// allowlist of proxy addresses or CIDR networks is configured.
+			m.Proxies = append([]string(nil), settings.trustedProxies...)
+			if len(settings.trustedHosts) > 0 {
+				m.Global.Replace(middleware.TrustHosts{Hosts: append([]string(nil), settings.trustedHosts...)})
 			}
+			m.Web.Replace(middleware.EncryptCookies{Except: []string{access.CookieName}})
+			m.Web.Prepend(webhandlers.HandleAccessKey{})
 			m.Web.Append(auth.Session[models.User]{})
 			m.Web.Append(webhandlers.RequireAccess{})
+			m.API.Append(webhandlers.RequireAccess{})
 
 			m.Web.Append(inertia.Middleware{
 				Share:     webhandlers.Share,
@@ -60,9 +78,36 @@ func Options() laravel.Options {
 	}
 }
 
+func settingsFromEnv(env *config.Env) runtimeSettings {
+	parseProxies := func(raw string) ([]string, error) {
+		proxies := make([]string, 0)
+		for _, entry := range strings.Split(raw, ",") {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			if entry == "*" {
+				return nil, errors.New("must list explicit proxy IP addresses or CIDR ranges, not *")
+			}
+			proxies = append(proxies, entry)
+		}
+		return proxies, nil
+	}
+	return runtimeSettings{
+		trustedProxies: env.Value("TRUSTED_PROXIES", []string{}, parseProxies),
+		trustedHosts:   env.List("TRUSTED_HOSTS"),
+	}
+}
+
 func configure(cfg *config.Config, env *config.Env) {
 	if _, ok := env.Lookup("APP_NAME"); !ok {
 		cfg.App.Name = "Wave Twin"
+	}
+	if _, ok := env.Lookup("APP_ENV"); !ok {
+		cfg.App.Env = config.Production
+	}
+	if _, ok := env.Lookup("APP_DEBUG"); !ok {
+		cfg.App.Debug = false
 	}
 	if cfg.App.Key == "" {
 		cfg.App.Key = crypt.GenerateKey(cfg.App.Cipher)

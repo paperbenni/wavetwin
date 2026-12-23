@@ -543,6 +543,13 @@ func queryTracks(db *sql.DB, query string, args ...any) ([]Track, error) {
 
 // SyncDiscovered updates tracks for a discovery walk: add, mark changed, prune.
 func (db *Database) SyncDiscovered(files []DiscoveredFile) (SyncResult, error) {
+	return db.SyncDiscoveredWithPrune(files, true)
+}
+
+// SyncDiscoveredWithPrune updates tracks for a discovery walk. When prune is
+// false, tracks absent from files are kept so an incomplete walk cannot delete
+// entries hidden by unreadable folders.
+func (db *Database) SyncDiscoveredWithPrune(files []DiscoveredFile, prune bool) (SyncResult, error) {
 	handle, err := db.handle()
 	if err != nil {
 		return SyncResult{}, err
@@ -622,6 +629,9 @@ func (db *Database) SyncDiscovered(files []DiscoveredFile) (SyncResult, error) {
 		}
 	}
 	for _, path := range existingOrder {
+		if !prune {
+			break
+		}
 		if _, ok := discovered[path]; ok {
 			continue
 		}

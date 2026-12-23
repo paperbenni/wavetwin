@@ -50,6 +50,16 @@ type Service struct {
 	// Test seams (nil in production).
 	verifyRootFn       func() (RootIdentity, error)
 	beforeValidatePlan func()
+	postCommitHook     func() error
+}
+
+// SetPostCommitHookForTests installs a hook that runs immediately after a
+// quarantine or restore database commit persists, so integration tests can
+// simulate a commit-then-raise failure. Pass nil to clear it.
+func (s *Service) SetPostCommitHookForTests(hook func() error) {
+	s.mu.Lock()
+	s.postCommitHook = hook
+	s.mu.Unlock()
 }
 
 func defaultServiceClock() time.Time { return time.Now() }
@@ -1431,7 +1441,16 @@ func (s *Service) ConfirmPlan(token string, typedPhrase string) (RemovalResult, 
 					return trashError("The keeper file changed while files were being moved. All files were moved back.")
 				}
 			}
-			return s.db.RecordTrashBatch(batch)
+			if err := s.db.RecordTrashBatch(batch); err != nil {
+				return err
+			}
+			s.mu.Lock()
+			hook := s.postCommitHook
+			s.mu.Unlock()
+			if hook != nil {
+				return hook()
+			}
+			return nil
 		}
 		removalsCommitted := func() (bool, error) {
 			recorded, err := s.db.GetTrashBatch(batchID)
@@ -1559,7 +1578,7 @@ func (s *Service) RestoreBatch(batchID string) (RestoreResult, error) {
 		return RestoreResult{}, err
 	}
 	for _, path := range existing {
-		pathConflicts = append(pathConflicts, "A track with this path is already in the library: "+path)
+		pathConflicts = append(pathConflicts, path)
 	}
 	restoredAt := NowISO(s.now())
 	restoreRecorded := func() (bool, error) {
@@ -1617,7 +1636,18 @@ func (s *Service) RestoreBatch(batchID string) (RestoreResult, error) {
 		coreErr = RestoreBatchFiles(
 			s.root,
 			*batch,
-			func() error { return s.db.MarkBatchRestored(batch.BatchID, batch.Entries, restoredAt) },
+			func() error {
+				if err := s.db.MarkBatchRestored(batch.BatchID, batch.Entries, restoredAt); err != nil {
+					return err
+				}
+				s.mu.Lock()
+				hook := s.postCommitHook
+				s.mu.Unlock()
+				if hook != nil {
+					return hook()
+				}
+				return nil
+			},
 			pathConflicts,
 			&s.rootIdentity,
 			restoreRecorded,

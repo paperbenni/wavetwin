@@ -13,8 +13,75 @@ import (
 	"app/services"
 )
 
-// RequireAccess enforces the access-key session on protected routes and
-// handles ?key= auto-unlock links.
+// isPublicRoute is the explicit allowlist of routes that never require an
+// access session. The unnamed fallback route is intentionally not included.
+func isPublicRoute(r *fw.Request) bool {
+	switch r.Route().Name {
+	case "login", "login.store", "logout", "healthz":
+		return true
+	}
+	return false
+}
+
+// HandleAccessKey handles ?key= links before the framework session starts so
+// the key never enters session storage, WAL, previous_url or Inertia URLs.
+type HandleAccessKey struct{}
+
+func (HandleAccessKey) Handle(r *fw.Request, next fw.Next) *fw.Response {
+	values, present := r.URL.Query()["key"]
+	if !present {
+		return next(r)
+	}
+	svc := services.From(r)
+	candidate := ""
+	if len(values) > 0 {
+		candidate = values[0]
+	}
+
+	// For non-GET/HEAD requests, strip the key from the URL and continue so it
+	// cannot leak into framework sessions, logs or error pages.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		stripped := *r.URL
+		stripped.RawQuery = queryWithoutKey(r.URL.RawQuery)
+		r.URL = &stripped
+		r.RequestURI = stripped.RequestURI()
+		return next(r)
+	}
+
+	target := targetWithoutKey(r)
+	if !svc.AuthEnabled() {
+		return fw.Redirect(target).WithStatus(http.StatusSeeOther)
+	}
+
+	if candidate != "" {
+		expected, err := svc.AccessKey()
+		if err != nil {
+			return renderErrorPage(r, http.StatusInternalServerError, "The access key is not available for this server.")
+		}
+		if access.KeysMatch(candidate, expected) {
+			token, err := svc.Sessions().Create()
+			if err != nil {
+				return renderErrorPage(r, http.StatusInternalServerError, "Could not start a session. Try again.")
+			}
+			return fw.Redirect(target).
+				WithStatus(http.StatusSeeOther).
+				WithCookie(newSessionCookie(r, token))
+		}
+	}
+
+	if hasValidSession(r, svc) {
+		return fw.Redirect(target).WithStatus(http.StatusSeeOther)
+	}
+	if wantsUnauthorizedJSON(r) {
+		return fw.JSON(map[string]string{"message": "Unauthorized"}).
+			WithStatus(http.StatusUnauthorized)
+	}
+	nextPath := sanitizeNextNoKey(target)
+	return fw.Redirect("/login?error=invalid_key&next=" + url.QueryEscape(nextPath)).
+		WithStatus(http.StatusSeeOther)
+}
+
+// RequireAccess enforces the access-key session on protected routes.
 type RequireAccess struct{}
 
 func (RequireAccess) Handle(r *fw.Request, next fw.Next) *fw.Response {
@@ -22,36 +89,9 @@ func (RequireAccess) Handle(r *fw.Request, next fw.Next) *fw.Response {
 	if !svc.AuthEnabled() {
 		return next(r)
 	}
-	switch r.Route().Name {
-	case "", "login", "login.store", "logout":
+	if isPublicRoute(r) {
 		return next(r)
 	}
-
-	if r.Method == http.MethodGet {
-		if values, ok := r.URL.Query()["key"]; ok {
-			candidate := ""
-			if len(values) > 0 {
-				candidate = values[0]
-			}
-			if candidate != "" {
-				expected, err := svc.AccessKey()
-				if err != nil {
-					return renderErrorPage(r, http.StatusInternalServerError, "The access key is not available for this server.")
-				}
-				if access.KeysMatch(candidate, expected) {
-					token, err := svc.Sessions().Create()
-					if err != nil {
-						return renderErrorPage(r, http.StatusInternalServerError, "Could not start a session. Try again.")
-					}
-					target := targetWithoutKey(r)
-					return fw.Redirect(target).
-						WithStatus(http.StatusSeeOther).
-						WithCookie(newSessionCookie(r, token))
-				}
-			}
-		}
-	}
-
 	if hasValidSession(r, svc) {
 		return next(r)
 	}
@@ -62,7 +102,7 @@ func (RequireAccess) Handle(r *fw.Request, next fw.Next) *fw.Response {
 	}
 
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		nextPath := access.SanitizeNext(r.URL.RequestURI())
+		nextPath := sanitizeNextNoKey(r.URL.RequestURI())
 		return fw.Redirect("/login?next=" + url.QueryEscape(nextPath)).
 			WithStatus(http.StatusSeeOther)
 	}
@@ -88,11 +128,14 @@ func wantsUnauthorizedJSON(r *fw.Request) bool {
 	if strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/audio") {
 		return true
 	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		return true
+	}
 	return r.ExpectsJSON() || r.WantsJSON()
 }
 
-func targetWithoutKey(r *fw.Request) string {
-	parts := strings.Split(r.URL.RawQuery, "&")
+func queryWithoutKey(raw string) string {
+	parts := strings.Split(raw, "&")
 	kept := make([]string, 0, len(parts))
 	for _, part := range parts {
 		if part == "" {
@@ -108,16 +151,34 @@ func targetWithoutKey(r *fw.Request) string {
 		}
 		kept = append(kept, part)
 	}
+	return strings.Join(kept, "&")
+}
+
+func targetWithoutKey(r *fw.Request) string {
 	candidate := *r.URL
-	candidate.RawQuery = strings.Join(kept, "&")
+	candidate.RawQuery = queryWithoutKey(r.URL.RawQuery)
 	return access.SanitizeNext(candidate.RequestURI())
 }
 
-func secureRequest(r *fw.Request) bool {
-	if r.TLS != nil || r.IsSecure() {
-		return true
+func sanitizeNextNoKey(raw string) string {
+	safe := access.SanitizeNext(raw)
+	parsed, err := url.Parse(safe)
+	if err != nil {
+		return "/"
 	}
-	return access.IsHTTPS(r.URL.Scheme, r.Header.Get("X-Forwarded-Proto"))
+	if parsed.RawQuery == "" {
+		return safe
+	}
+	cleanQuery := queryWithoutKey(parsed.RawQuery)
+	if cleanQuery == parsed.RawQuery {
+		return safe
+	}
+	parsed.RawQuery = cleanQuery
+	return access.SanitizeNext(parsed.RequestURI())
+}
+
+func secureRequest(r *fw.Request) bool {
+	return r.TLS != nil || r.IsSecure()
 }
 
 func newSessionCookie(r *fw.Request, token string) *http.Cookie {
@@ -161,11 +222,15 @@ func LoginShow(r *fw.Request) *fw.Response {
 	if !svc.AuthEnabled() {
 		return fw.Redirect("/").WithStatus(http.StatusSeeOther)
 	}
-	next := access.SanitizeNext(r.URL.Query().Get("next"))
+	next := sanitizeNextNoKey(r.URL.Query().Get("next"))
+	errorValue := ""
+	if r.URL.Query().Get("error") == "invalid_key" {
+		errorValue = "invalid_key"
+	}
 	if hasValidSession(r, svc) {
 		return fw.Redirect(next).WithStatus(http.StatusSeeOther)
 	}
-	return renderLogin(r, next, "", http.StatusOK)
+	return renderLogin(r, next, errorValue, http.StatusOK)
 }
 
 // LoginStore checks the submitted access key and starts a server-side session.
@@ -177,10 +242,10 @@ func LoginStore(r *fw.Request) *fw.Response {
 
 	var form loginForm
 	if err := r.BindInto(&form); err != nil {
-		next := access.SanitizeNext(r.URL.Query().Get("next"))
+		next := sanitizeNextNoKey(r.URL.Query().Get("next"))
 		return renderLogin(r, next, "invalid_key", http.StatusUnauthorized)
 	}
-	next := access.SanitizeNext(form.Next)
+	next := sanitizeNextNoKey(form.Next)
 
 	expected, keyErr := svc.AccessKey()
 	if keyErr != nil || form.Key == "" || !access.KeysMatch(form.Key, expected) {

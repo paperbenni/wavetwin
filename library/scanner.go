@@ -214,7 +214,17 @@ func RunScan(db ScanStore, root string, progress func(ScanProgress), rootIdentit
 	if _, err := VerifyLibraryRoot(root, &identity); err != nil {
 		return ScanOutcome{}, err
 	}
-	syncResult, err := db.SyncDiscovered(files)
+	// If any folder or entry could not be read, the walk is incomplete. Do not
+	// prune tracks (or their false-positive pairs) that may live under the
+	// unreadable folder; keep the discovery warnings instead.
+	var syncResult SyncResult
+	if aware, ok := db.(interface {
+		SyncDiscoveredWithPrune([]DiscoveredFile, bool) (SyncResult, error)
+	}); ok {
+		syncResult, err = aware.SyncDiscoveredWithPrune(files, len(discoveryErrors) == 0)
+	} else {
+		syncResult, err = db.SyncDiscovered(files)
+	}
 	if err != nil {
 		return ScanOutcome{}, err
 	}

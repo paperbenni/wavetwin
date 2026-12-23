@@ -8,6 +8,8 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/webtest"
 
+	"strings"
+
 	"app/access"
 	"app/tests"
 )
@@ -57,12 +59,14 @@ func TestAccessGateLoginLogoutAndKeyUnlock(t *testing.T) {
 	res = safeBrowser.Post("/login", url.Values{"key": {key}, "next": {"//evil.example/path"}})
 	res.AssertRedirect("/").AssertOK()
 
-	// Secure flag is set when the request arrived over forwarded HTTPS.
-	secureBrowser := client.NewBrowser()
+	// Secure flag is set only when forwarded HTTPS came from a trusted proxy.
+	proxyClient := tests.New(t, laraveltest.Env(map[string]string{"TRUSTED_PROXIES": "192.0.2.1"}))
+	proxyKey := authKey(t, proxyClient)
+	secureBrowser := proxyClient.NewBrowser()
 	httpsLogin := secureBrowser.
 		WithHeader("X-Forwarded-Proto", "https").
 		WithoutRedirects().
-		Post("/login", url.Values{"key": {key}, "next": {"/somewhere"}})
+		Post("/login", url.Values{"key": {proxyKey}, "next": {"/somewhere"}})
 	if httpsLogin.Status != http.StatusSeeOther {
 		t.Fatalf("https login status = %d", httpsLogin.Status)
 	}
@@ -98,18 +102,26 @@ func TestAccessGateLoginLogoutAndKeyUnlock(t *testing.T) {
 	}
 	res.AssertInertia("Home")
 
-	// Wrong query key behaves as unauthenticated.
+	// Wrong query key redirects page requests to login with an error prop and
+	// no key in the URL, while data/audio requests receive 401 JSON.
 	bad := client.NewBrowser()
-	res = bad.WithoutRedirects().Get("/?key=wrong")
+	res = bad.WithoutRedirects().Get("/?key=wrong&browse=%2Ftmp")
 	if res.Status != http.StatusSeeOther || res.Header.Get("Location") == "" {
 		t.Fatalf("invalid ?key= status=%d location=%q", res.Status, res.Header.Get("Location"))
 	}
-	if got := res.Header.Get("Location"); len(got) < len("/login?next=") || got[:len("/login?next=")] != "/login?next=" {
+	if got := res.Header.Get("Location"); got != "/login?error=invalid_key&next=%2F%3Fbrowse%3D%252Ftmp" {
 		t.Fatalf("invalid ?key= location = %q", got)
 	}
+	badLogin := bad.Get("/login?error=invalid_key&next=%2F%3Fbrowse%3D%252Ftmp")
+	badLogin.AssertOK().AssertInertia("Auth/Login")
+	badLogin.AssertProp("error", "invalid_key")
+	badLogin.AssertProp("next", "/?browse=%2Ftmp")
 	res = bad.WithoutRedirects().Get("/libraries/abc/tracks/1/audio?key=wrong")
 	if res.Status != http.StatusUnauthorized {
 		t.Fatalf("invalid ?key= audio status = %d", res.Status)
+	}
+	if strings.Contains(res.Header.Get("Location"), "wrong") {
+		t.Fatalf("invalid ?key= audio leaked key location = %q", res.Header.Get("Location"))
 	}
 
 	// Successful login unlocks protected pages.
@@ -157,6 +169,12 @@ func TestAuthDisabledBypassesGate(t *testing.T) {
 
 	client.Get("/login").AssertRedirect("/").AssertOK()
 	client.Get("/logout").AssertRedirect("/").AssertOK()
+
+	// With auth disabled, a ?key= URL is still stripped without creating noise.
+	stripped := client.WithoutRedirects().Get("/?key=ignored&browse=%2Ftmp")
+	if stripped.Status != http.StatusSeeOther || stripped.Header.Get("Location") != "/?browse=%2Ftmp" {
+		t.Fatalf("auth disabled key redirect status=%d location=%q", stripped.Status, stripped.Header.Get("Location"))
+	}
 }
 
 func TestPublicHealthAndErrors(t *testing.T) {
@@ -165,14 +183,15 @@ func TestPublicHealthAndErrors(t *testing.T) {
 	health := client.GetJSON("/healthz").AssertOK()
 	health.AssertJSONPath("status", "ok")
 
-	client.GetJSON("/api/version").AssertOK().AssertJSONPath("laravel", "0.5.0")
-
 	up := client.Get("/up")
 	if up.Status != http.StatusOK {
 		t.Fatalf("/up status = %d", up.Status)
 	}
 
+	client.GetJSON("/api/version").AssertUnauthorized()
+
 	login(t, client)
+	client.GetJSON("/api/version").AssertNotFound().AssertJSONPath("message", "Not Found")
 	client.Get("/does-not-exist").AssertNotFound().AssertInertia("Error")
 	client.Get("/libraries/unknown-id").AssertNotFound().AssertInertia("Library/NotFound")
 

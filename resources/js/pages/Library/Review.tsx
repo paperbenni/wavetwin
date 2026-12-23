@@ -10,7 +10,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
-import { countLabel, formatBytes, formatTime, joinParts, pluralize } from '@/lib/format';
+import { countLabel, ensureNotMovedNotice, formatBytes, formatTime, joinParts, pluralize } from '@/lib/format';
 import { firstError, getLibraryError, isScanActive } from '@/lib/inertia';
 import type { CopySummary, PlanGroup, ReviewProps } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -134,7 +134,7 @@ export default function LibraryReview() {
     // Failure state: the server rejected the confirmation and consumed the token.
     if (failure) {
         const mapped = failure.code ? FAILURE_MESSAGES[failure.code] : undefined;
-        const message = mapped ?? failure.message ?? 'The removal could not be completed. No files were moved.';
+        const message = ensureNotMovedNotice(mapped ?? failure.message, 'The removal could not be completed.');
 
         return (
             <PageShell maxWidth="review" focusHeading={false} header={header}>

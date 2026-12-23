@@ -224,6 +224,17 @@ export function ensurePeriod(
     return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
+export function ensureNotMovedNotice(
+    message: string | null | undefined,
+    fallback = 'The action could not be completed.',
+): string {
+    const text = ensurePeriod(message, fallback);
+    if (/no files were moved|nothing (?:was|were) moved|files were (?:not|never) moved/i.test(text)) {
+        return text;
+    }
+    return `${text} No files were moved.`;
+}
+
 export function joinParts(parts: Array<string | null | undefined | false>, separator = ' · '): string {
     return parts.filter((part): part is string => Boolean(part && part.trim().length > 0)).join(separator);
 }

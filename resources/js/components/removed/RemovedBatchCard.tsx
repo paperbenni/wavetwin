@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ErrorAlert, Panel } from '@/components/Panels';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { countLabel, ensurePeriod, formatBytes, formatWhenPrefix } from '@/lib/format';
+import { countLabel, ensureNotMovedNotice, formatBytes, formatWhenPrefix } from '@/lib/format';
 import type { RemovedBatch, RestoreResult } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -58,7 +58,7 @@ export function RemovedBatchCard({ libraryId, batch, restoreResult, onDismissRes
 
     const conflicts = matchingResult?.conflicts ?? [];
     const errorMessage = matchingResult
-        ? `${ensurePeriod(matchingResult.message, 'The files could not be restored')} No files were moved.`
+        ? ensureNotMovedNotice(matchingResult.message, 'The files could not be restored')
         : '';
 
     return (

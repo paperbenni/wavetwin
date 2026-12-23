@@ -102,17 +102,14 @@ func TestQuarantineCommitThenRaiseKeepsCommittedState(t *testing.T) {
 			group := mustAnalysis(t, service).Groups[0]
 			plan := planGroup(t, service, group.ID, ids["keeper.flac"])
 			service.db = tc.store(service.db)
-			if tc.name == "error" {
-				_, err := service.ConfirmPlan(plan.Token, plan.Phrase)
-				if err == nil || !errors.Is(err, sentinel) {
-					t.Fatalf("expected commit error to propagate, got %v", err)
-				}
-			} else {
-				recovered := recoverPanic(func() { _, _ = service.ConfirmPlan(plan.Token, plan.Phrase) })
-				if recovered != "interrupt-after-commit" {
-					t.Fatalf("expected commit panic to propagate, got %v", recovered)
-				}
+			result, err := service.ConfirmPlan(plan.Token, plan.Phrase)
+			if err != nil {
+				t.Fatalf("commit-then-raise after a persisted commit must return success, got %v", err)
 			}
+			if result.BatchID == "" || result.MovedCount != 2 {
+				t.Fatalf("unexpected removal result after commit-then-raise: %+v", result)
+			}
+			_ = sentinel
 			batches, _ := service.ListTrashBatches()
 			if len(batches) != 1 || batches[0].State != "quarantined" || len(batches[0].Entries) != 2 {
 				t.Fatalf("committed batch must remain: %+v", batches)
@@ -168,17 +165,14 @@ func TestRestoreCommitThenRaiseKeepsCommittedState(t *testing.T) {
 				t.Fatal(err)
 			}
 			service.db = tc.store(service.db)
-			if tc.name == "error" {
-				_, err := service.RestoreBatch(confirmed.BatchID)
-				if err == nil || !errors.Is(err, sentinel) {
-					t.Fatalf("expected restore error to propagate, got %v", err)
-				}
-			} else {
-				recovered := recoverPanic(func() { _, _ = service.RestoreBatch(confirmed.BatchID) })
-				if recovered != "restore-interrupt-after-commit" {
-					t.Fatalf("expected restore panic to propagate, got %v", recovered)
-				}
+			result, err := service.RestoreBatch(confirmed.BatchID)
+			if err != nil {
+				t.Fatalf("commit-then-raise after a persisted restore must return success, got %v", err)
 			}
+			if result.BatchID != confirmed.BatchID || result.RestoredCount != 2 {
+				t.Fatalf("unexpected restore result after commit-then-raise: %+v", result)
+			}
+			_ = sentinel
 			if !pathExists(filepath.Join(service.root, "copy2.ogg")) || !pathExists(filepath.Join(service.root, "low", "copy1.mp3")) {
 				t.Fatal("restored files must remain in root")
 			}
@@ -1191,4 +1185,86 @@ func groupContaining(t *testing.T, service *Service, id int64) DuplicateGroup {
 	}
 	t.Fatalf("no group containing %d", id)
 	return DuplicateGroup{}
+}
+
+func TestReconcileWarnsOnMissingOrModifiedQuarantinedFiles(t *testing.T) {
+	t.Run("missing-trash-file", func(t *testing.T) {
+		_, service, _, result := seedAndQuarantineDefault(t, nil)
+		batchDir := filepath.Join(service.root, ".wavetwin", "trash", result.BatchID)
+		missing := filepath.Join(batchDir, "copy2.ogg")
+		if err := os.Remove(missing); err != nil {
+			t.Fatal(err)
+		}
+		_, reloaded := reloadLibrary(t, service.manager.DataDir(), service.ID())
+		warnings := reloaded.ReconcileWarnings()
+		if len(warnings) == 0 || !containsWarning(warnings, "Quarantined file is missing") || !containsWarning(warnings, missing) {
+			t.Fatalf("expected missing quarantined file warning, got %v", warnings)
+		}
+		batches, err := reloaded.ListTrashBatches()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batches) != 1 || batches[0].State != "quarantined" || len(batches[0].Entries) != 2 {
+			t.Fatalf("batch listing should remain authoritative: %+v", batches)
+		}
+	})
+
+	t.Run("modified-size", func(t *testing.T) {
+		_, service, _, result := seedAndQuarantineDefault(t, nil)
+		batchDir := filepath.Join(service.root, ".wavetwin", "trash", result.BatchID)
+		changed := filepath.Join(batchDir, "copy2.ogg")
+		if err := os.WriteFile(changed, []byte("tampered"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, reloaded := reloadLibrary(t, service.manager.DataDir(), service.ID())
+		warnings := reloaded.ReconcileWarnings()
+		if len(warnings) == 0 || !containsWarning(warnings, "Quarantined file changed size") || !containsWarning(warnings, changed) {
+			t.Fatalf("expected changed size warning, got %v", warnings)
+		}
+		data, err := os.ReadFile(changed)
+		if err != nil || string(data) != "tampered" {
+			t.Fatalf("tampered quarantined file should be left untouched: %q %v", data, err)
+		}
+	})
+
+	t.Run("missing-batch-folder", func(t *testing.T) {
+		_, service, _, result := seedAndQuarantineDefault(t, nil)
+		batchDir := filepath.Join(service.root, ".wavetwin", "trash", result.BatchID)
+		if err := os.RemoveAll(batchDir); err != nil {
+			t.Fatal(err)
+		}
+		_, reloaded := reloadLibrary(t, service.manager.DataDir(), service.ID())
+		warnings := reloaded.ReconcileWarnings()
+		if len(warnings) == 0 || !containsWarning(warnings, "Quarantine batch folder is missing") || !containsWarning(warnings, result.BatchID) {
+			t.Fatalf("expected missing batch folder warning, got %v", warnings)
+		}
+	})
+
+	t.Run("pending-restore-both-missing", func(t *testing.T) {
+		_, service, _, result := seedAndQuarantineDefault(t, nil)
+		batchDir := filepath.Join(service.root, ".wavetwin", "trash", result.BatchID)
+		if err := os.Remove(filepath.Join(batchDir, "copy2.ogg")); err != nil {
+			t.Fatal(err)
+		}
+		manifestPath := filepath.Join(batchDir, "manifest.json")
+		manifest := readManifestFile(t, manifestPath)
+		manifest["state"] = "pending_restore"
+		if err := writeManifestPath(manifestPath, manifest); err != nil {
+			t.Fatal(err)
+		}
+		warnings, unresolved, err := ReconcileTrashBatchesDetailed(service.root, service.db, &service.rootIdentity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !unresolved {
+			t.Fatal("pending restore missing both copies must remain unresolved")
+		}
+		if len(warnings) == 0 || !containsWarning(warnings, "missing from both") {
+			t.Fatalf("expected both-missing pending restore warning, got %v", warnings)
+		}
+		_, reloaded := reloadLibrary(t, service.manager.DataDir(), service.ID())
+		if !containsWarning(reloaded.ReconcileWarnings(), "missing from both") {
+			t.Fatalf("expected warning on service reload, got %v", reloaded.ReconcileWarnings())
+		}
+	})
 }
