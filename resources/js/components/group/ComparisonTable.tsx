@@ -1,4 +1,4 @@
-import { Check, CircleAlert, Info, Volume2 } from 'lucide-react';
+import { Check, CircleAlert, Info, Pause, Play } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,8 @@ interface ComparisonTableProps {
     selectedId: number;
     onSelect: (trackId: number) => void;
     activeListenId: number;
+    playing: boolean;
+    onToggleCopy: (trackId: number) => void;
     valid: boolean;
     unmatched: GroupCopy[];
     scanning: boolean;
@@ -50,6 +52,8 @@ export function ComparisonTable({
     selectedId,
     onSelect,
     activeListenId,
+    playing,
+    onToggleCopy,
     valid,
     unmatched,
     scanning,
@@ -125,60 +129,69 @@ export function ComparisonTable({
                     }}
                     aria-label="Choose the copy to keep"
                 >
-                    <Table className="min-w-[40rem]">
+                    <Table className="min-w-[48rem]" aria-label="Copy comparison">
                         <TableHeader>
                             <TableRow>
-                                <TableHead scope="col" className="w-28 min-w-24 align-top">
+                                <TableHead scope="col" className="sticky left-0 z-10 w-24 min-w-24 bg-card align-top">
                                     Copy
                                 </TableHead>
                                 {copies.map((copy, index) => {
                                     const selected = copy.trackId === selectedId;
                                     const listening = copy.trackId === activeListenId;
+                                    const showPause = listening && playing;
                                     return (
                                         <TableHead
                                             key={copy.trackId}
                                             scope="col"
                                             className={cn(
-                                                'min-w-44 align-top whitespace-normal',
+                                                'min-w-64 align-top whitespace-normal',
                                                 selected && 'bg-accent/40',
                                             )}
                                         >
-                                            <label className="-m-2 flex cursor-pointer flex-col gap-2 rounded-lg p-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
-                                                <span className="flex items-start gap-2">
-                                                    <RadioGroupItem
-                                                        value={String(copy.trackId)}
-                                                        aria-label={`Keep ${copy.filename}`}
-                                                        className="mt-0.5"
-                                                    />
-                                                    <span className="min-w-0 flex-1">
-                                                        <span className="block text-sm leading-snug font-medium break-words text-foreground">
-                                                            {copy.filename}
+                                            <div className="flex flex-col gap-1">
+                                                <div className="flex min-h-11 items-center gap-2 whitespace-nowrap">
+                                                    <label className="flex min-h-11 cursor-pointer items-center gap-2">
+                                                        <RadioGroupItem
+                                                            value={String(copy.trackId)}
+                                                            aria-label={`Keep copy ${index + 1}: ${copy.filename}${copy.recommended ? ', recommended' : ''}`}
+                                                        />
+                                                        <span className="text-sm font-medium">
+                                                            Keep copy {index + 1}
                                                         </span>
-                                                        <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                                                            <span>Copy {index + 1}</span>
-                                                            {copy.recommended && (
-                                                                <Badge variant="secondary">
-                                                                    <Check
-                                                                        aria-hidden="true"
-                                                                        data-icon="inline-start"
-                                                                        className="text-ok"
-                                                                    />
-                                                                    Recommended
-                                                                </Badge>
-                                                            )}
-                                                            {listening && (
-                                                                <Badge variant="outline">
-                                                                    <Volume2
-                                                                        aria-hidden="true"
-                                                                        data-icon="inline-start"
-                                                                    />
-                                                                    Listening
-                                                                </Badge>
-                                                            )}
-                                                        </span>
+                                                    </label>
+                                                    {copy.recommended && (
+                                                        <Badge variant="secondary">
+                                                            <Check
+                                                                aria-hidden="true"
+                                                                data-icon="inline-start"
+                                                                className="text-ok"
+                                                            />
+                                                            Recommended
+                                                        </Badge>
+                                                    )}
+                                                </div>
+                                                <Button
+                                                    type="button"
+                                                    variant={listening ? 'secondary' : 'ghost'}
+                                                    size="sm"
+                                                    onClick={() => onToggleCopy(copy.trackId)}
+                                                    aria-label={
+                                                        listening
+                                                            ? `${playing ? 'Pause' : 'Play'} copy ${index + 1}, ${copy.filename}`
+                                                            : `Play copy ${index + 1}, ${copy.filename}`
+                                                    }
+                                                    className="h-auto min-h-11 w-full justify-start gap-2 px-2 py-1.5 text-left whitespace-normal"
+                                                >
+                                                    {showPause ? (
+                                                        <Pause aria-hidden="true" data-icon="inline-start" />
+                                                    ) : (
+                                                        <Play aria-hidden="true" data-icon="inline-start" />
+                                                    )}
+                                                    <span className="min-w-0 text-left leading-snug font-medium break-words whitespace-normal">
+                                                        {copy.filename}
                                                     </span>
-                                                </span>
-                                            </label>
+                                                </Button>
+                                            </div>
                                         </TableHead>
                                     );
                                 })}
@@ -189,7 +202,7 @@ export function ComparisonTable({
                                 <TableRow key={row.key}>
                                     <TableHead
                                         scope="row"
-                                        className="align-top text-xs font-medium text-muted-foreground"
+                                        className="sticky left-0 z-10 bg-card align-top text-xs font-medium text-muted-foreground"
                                     >
                                         {row.label}
                                     </TableHead>

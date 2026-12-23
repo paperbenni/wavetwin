@@ -13,6 +13,7 @@ import { Card } from '@/components/ui/card';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useComparisonAudio } from '@/hooks/use-comparison-audio';
 import { countLabel, formatBytes, joinParts } from '@/lib/format';
 import { groupTagline, keeperValidity, normalizePairs, tabCountsFrom } from '@/lib/group';
 import { firstError, getLibraryError, isScanActive } from '@/lib/inertia';
@@ -37,6 +38,12 @@ export default function LibraryGroup() {
     const initialRecommended = copies.find((copy) => copy.recommended)?.trackId ?? copies[0]?.trackId ?? 0;
     const [selectedId, setSelectedId] = useState<number>(initialRecommended);
     const [activeListenId, setActiveListenId] = useState<number>(initialRecommended);
+    const audio = useComparisonAudio({
+        copies,
+        activeId: activeListenId,
+        onActiveChange: setActiveListenId,
+        resetKey: group?.id,
+    });
     const [fpPending, setFpPending] = useState(false);
     const [reviewPending, setReviewPending] = useState(false);
     const fpInFlight = useRef(false);
@@ -215,6 +222,8 @@ export default function LibraryGroup() {
                         selectedId={selectedId}
                         onSelect={setSelectedId}
                         activeListenId={activeListenId}
+                        playing={audio.playing}
+                        onToggleCopy={audio.toggleCopy}
                         valid={validity.valid}
                         unmatched={validity.unmatched}
                         scanning={scanning}
@@ -223,7 +232,7 @@ export default function LibraryGroup() {
                         serverError={serverError}
                     />
 
-                    <ComparisonPlayer copies={copies} activeId={activeListenId} onActiveChange={setActiveListenId} />
+                    <ComparisonPlayer audio={audio} />
 
                     <QualityBreakdown copies={copies} />
 
