@@ -1,10 +1,9 @@
 import { Link } from '@inertiajs/react';
 import { Disclosure } from '@/components/Disclosure';
-import { Panel } from '@/components/Panels';
-import { buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import { pluralize } from '@/lib/format';
 import type { Eligibility } from '@/lib/types';
-import { cn } from '@/lib/utils';
 
 export function PlanBand({ libraryId, eligibility }: { libraryId: string; eligibility: Eligibility }) {
     const eligibleGroups = eligibility.eligibleGroups ?? 0;
@@ -20,26 +19,29 @@ export function PlanBand({ libraryId, eligibility }: { libraryId: string; eligib
     const buttonLabel = `Review removal of ${removalCount} ${pluralize(removalCount, 'file')}`;
 
     return (
-        <div className="space-y-3">
-            <Panel className="gap-4 border-primary/25 bg-accent/40 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0 space-y-1">
-                    <h2 className="text-[16px] font-semibold">{title}</h2>
-                    <p className="text-[14px] leading-[1.5] text-foreground">{body}</p>
-                </div>
-                <Link
-                    href={`/libraries/${libraryId}/removals/recommended`}
-                    className={cn(buttonVariants({ size: 'lg' }), 'w-full shrink-0 sm:w-auto')}
-                >
-                    {buttonLabel}
-                </Link>
-            </Panel>
+        <div className="flex flex-col gap-3">
+            <Card className="border-primary/25 bg-accent/40">
+                <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 flex-col gap-1">
+                        <h2 className="text-base font-semibold">{title}</h2>
+                        <p className="text-sm leading-relaxed text-foreground">{body}</p>
+                    </div>
+                    <Button
+                        render={<Link href={`/libraries/${libraryId}/removals/recommended`} />}
+                        size="lg"
+                        className="h-11 w-full shrink-0 sm:w-auto"
+                    >
+                        {buttonLabel}
+                    </Button>
+                </CardContent>
+            </Card>
             {skipped.length > 0 && (
                 <Disclosure
                     title={`${skipped.length} ${pluralize(skipped.length, 'group')} ${skipped.length === 1 ? 'needs' : 'need'} a closer look`}
                 >
-                    <ul className="divide-y divide-border text-muted-foreground">
+                    <ul className="flex flex-col gap-2 text-muted-foreground">
                         {skipped.map((item, index) => (
-                            <li key={`${item.groupId ?? item.title}-${index}`} className="py-1.5 first:pt-0 last:pb-0">
+                            <li key={`${item.groupId ?? item.title}-${index}`}>
                                 <span className="font-medium text-foreground">{item.title}</span>: {item.reason}
                             </li>
                         ))}

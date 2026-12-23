@@ -1,21 +1,24 @@
 import { Link, router, usePage } from '@inertiajs/react';
+import { CheckCircle2, FolderOpen } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Disclosure } from '@/components/Disclosure';
+import { FileRow } from '@/components/FileRow';
 import { GroupRow } from '@/components/GroupRow';
 import { LibraryNoticePanel } from '@/components/LibraryNoticePanel';
 import { LibraryOpenError } from '@/components/LibraryOpenError';
-import { MessagePanel } from '@/components/Panels';
 import { PlanBand } from '@/components/PlanBand';
 import { ScanAgainButton } from '@/components/ScanAgainButton';
 import { ScanPanel } from '@/components/ScanPanel';
 import { LibraryBar } from '@/components/shell/LibraryBar';
 import { PageShell } from '@/components/shell/PageShell';
-import { buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { countLabel, formatBytes, formatScanned } from '@/lib/format';
 import { tabCountsFrom } from '@/lib/group';
 import { getLibraryError, isScanActive, isScanTerminal, noticeSignature, pickNotice, useFlash } from '@/lib/inertia';
 import type { LibraryIndexProps, LibraryNotice, ScanState } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import { pageTitleClass } from '@/lib/utils';
 
 const ACTIVE_POLL_MS = 1500;
 
@@ -132,14 +135,13 @@ export default function LibraryIndex() {
                     activeTab="duplicates"
                     counts={counts}
                     scan={scan}
-                    maxWidth="library"
                 />
             }
         >
             {libraryError ? (
                 <LibraryOpenError message={libraryError} />
             ) : (
-                <div className="space-y-6 sm:space-y-8">
+                <div className="flex flex-col gap-6 sm:gap-8">
                     {storedNotice && libraryId && (
                         <LibraryNoticePanel
                             libraryId={libraryId}
@@ -151,12 +153,12 @@ export default function LibraryIndex() {
 
                     <header className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                            <h1 tabIndex={-1} className="page-title focus-target break-words">
+                            <h1 tabIndex={-1} className={`${pageTitleClass} break-words`}>
                                 {library?.name || 'Library'}
                             </h1>
-                            <p className="mt-1 text-[13px] leading-[1.45] text-muted-foreground">
+                            <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
                                 {library?.root && (
-                                    <span className="break-all font-mono" title={library.root}>
+                                    <span className="font-mono break-all" title={library.root}>
                                         {library.root}
                                     </span>
                                 )}
@@ -182,34 +184,35 @@ export default function LibraryIndex() {
                         )}
                     </header>
 
-                    <section
-                        aria-label="Library summary"
-                        className="grid grid-cols-3 divide-x divide-border rounded-xl border border-border bg-card"
-                    >
-                        <div className="min-w-0 px-2.5 py-3 sm:px-5 sm:py-4">
-                            <div className="text-[19px] font-semibold leading-tight tnum sm:text-[24px]">
-                                {audioFiles}
-                            </div>
-                            <div className="mt-0.5 text-[12px] leading-[1.35] text-muted-foreground sm:text-[13px]">
-                                Audio files
-                            </div>
-                        </div>
-                        <div className="min-w-0 px-2.5 py-3 sm:px-5 sm:py-4">
-                            <div className="text-[19px] font-semibold leading-tight tnum sm:text-[24px]">
-                                {groupCount}
-                            </div>
-                            <div className="mt-0.5 text-[12px] leading-[1.35] text-muted-foreground sm:text-[13px]">
-                                Duplicate groups
-                            </div>
-                        </div>
-                        <div className="min-w-0 px-2.5 py-3 sm:px-5 sm:py-4">
-                            <div className="text-[19px] font-semibold leading-tight tnum sm:text-[24px]">
-                                {formatBytes(reclaimableBytes)}
-                            </div>
-                            <div className="mt-0.5 text-[12px] leading-[1.35] text-muted-foreground sm:text-[13px]">
-                                Reclaimable space
-                            </div>
-                        </div>
+                    <section aria-label="Library summary">
+                        <Card className="gap-0 py-0">
+                            <CardContent className="grid grid-cols-3 divide-x px-0">
+                                <div className="flex min-w-0 flex-col gap-0.5 px-3 py-4 sm:px-5">
+                                    <span className="text-lg leading-tight font-semibold tabular-nums sm:text-2xl">
+                                        {audioFiles}
+                                    </span>
+                                    <span className="text-xs leading-snug text-muted-foreground sm:text-sm">
+                                        Audio files
+                                    </span>
+                                </div>
+                                <div className="flex min-w-0 flex-col gap-0.5 px-3 py-4 sm:px-5">
+                                    <span className="text-lg leading-tight font-semibold tabular-nums sm:text-2xl">
+                                        {groupCount}
+                                    </span>
+                                    <span className="text-xs leading-snug text-muted-foreground sm:text-sm">
+                                        Duplicate groups
+                                    </span>
+                                </div>
+                                <div className="flex min-w-0 flex-col gap-0.5 px-3 py-4 sm:px-5">
+                                    <span className="text-lg leading-tight font-semibold tabular-nums sm:text-2xl">
+                                        {formatBytes(reclaimableBytes)}
+                                    </span>
+                                    <span className="text-xs leading-snug text-muted-foreground sm:text-sm">
+                                        Reclaimable space
+                                    </span>
+                                </div>
+                            </CardContent>
+                        </Card>
                     </section>
 
                     {scan && <ScanPanel libraryId={libraryId} scan={scan as ScanState} />}
@@ -219,17 +222,11 @@ export default function LibraryIndex() {
                             <p className="text-muted-foreground">
                                 These files are skipped when looking for duplicates.
                             </p>
-                            <ul className="mt-2 divide-y divide-border">
+                            <ul className="mt-3 flex flex-col gap-3">
                                 {failedFiles.map((file, index) => (
-                                    <li
-                                        key={`${file.id ?? file.path}-${index}`}
-                                        className="space-y-0.5 py-2.5 first:pt-0 last:pb-0"
-                                    >
-                                        <div className="font-medium text-foreground">{file.filename}</div>
-                                        <div className="font-mono text-[12px] text-muted-foreground wrap-anywhere">
-                                            {file.path}
-                                        </div>
-                                        <div className="text-[13px] text-destructive wrap-anywhere">{file.error}</div>
+                                    <li key={`${file.id ?? file.path}-${index}`} className="flex flex-col gap-1">
+                                        <FileRow filename={file.filename} secondaryMeta={file.path} />
+                                        <p className="pl-13 text-sm break-words text-destructive">{file.error}</p>
                                     </li>
                                 ))}
                             </ul>
@@ -238,9 +235,11 @@ export default function LibraryIndex() {
 
                     {warnings.length > 0 && (
                         <Disclosure title={`Folder warnings (${warnings.length})`}>
-                            <ul className="space-y-1.5 text-muted-foreground wrap-anywhere">
+                            <ul className="flex flex-col gap-2 text-muted-foreground">
                                 {warnings.map((warning, index) => (
-                                    <li key={index}>{warning}</li>
+                                    <li key={index} className="break-words">
+                                        {warning}
+                                    </li>
                                 ))}
                             </ul>
                         </Disclosure>
@@ -248,16 +247,18 @@ export default function LibraryIndex() {
 
                     {recoveryWarnings.length > 0 && (
                         <Disclosure title={`Recovery warnings (${recoveryWarnings.length})`}>
-                            <ul className="space-y-1.5 text-muted-foreground wrap-anywhere">
+                            <ul className="flex flex-col gap-2 text-muted-foreground">
                                 {recoveryWarnings.map((warning, index) => (
-                                    <li key={index}>{warning}</li>
+                                    <li key={index} className="break-words">
+                                        {warning}
+                                    </li>
                                 ))}
                             </ul>
                         </Disclosure>
                     )}
 
                     {showResultsWhileScanning && (
-                        <p className="text-[13px] text-muted-foreground">
+                        <p className="text-sm text-muted-foreground">
                             Showing results from the last scan until this one finishes.
                         </p>
                     )}
@@ -267,14 +268,14 @@ export default function LibraryIndex() {
                     )}
 
                     {groups.length > 0 && (
-                        <section aria-labelledby="duplicate-groups-heading" className="space-y-3">
+                        <section aria-labelledby="duplicate-groups-heading" className="flex flex-col gap-3">
                             <div className="flex flex-wrap items-baseline justify-between gap-2">
-                                <h2 id="duplicate-groups-heading" className="text-[16px] font-semibold">
+                                <h2 id="duplicate-groups-heading" className="text-base font-semibold">
                                     Duplicate groups
                                 </h2>
-                                <span className="text-[13px] text-muted-foreground">Largest savings first</span>
+                                <span className="text-sm text-muted-foreground">Largest savings first</span>
                             </div>
-                            <div className="space-y-3 sm:space-y-4">
+                            <div className="flex flex-col gap-3 sm:gap-4">
                                 {groups.map((group) => (
                                     <GroupRow
                                         key={group.id}
@@ -288,83 +289,80 @@ export default function LibraryIndex() {
                     )}
 
                     {groups.length === 0 && showEmptyState && audioFiles > 0 && (
-                        <MessagePanel
-                            as="h2"
-                            titleClassName="text-[18px] font-semibold"
-                            title="No duplicates found."
-                            body={
-                                <>
-                                    <p>
-                                        All {countLabel(audioFiles, 'audio file')} in this folder{' '}
-                                        {audioFiles === 1 ? 'sounds' : 'sound'} distinct.
-                                    </p>
-                                    {failedNote}
-                                </>
-                            }
-                            actions={
-                                <ScanAgainButton
-                                    libraryId={libraryId}
-                                    scan={scan}
-                                    size="default"
-                                    className="w-full sm:w-auto"
-                                />
-                            }
-                        />
+                        <Card>
+                            <CardContent>
+                                <Empty className="p-0">
+                                    <EmptyHeader>
+                                        <EmptyMedia variant="icon">
+                                            <CheckCircle2 />
+                                        </EmptyMedia>
+                                        <EmptyTitle className="text-lg font-medium">No duplicates found.</EmptyTitle>
+                                        <EmptyDescription>
+                                            <p>
+                                                All {countLabel(audioFiles, 'audio file')} in this folder{' '}
+                                                {audioFiles === 1 ? 'sounds' : 'sound'} distinct.
+                                            </p>
+                                            {failedNote}
+                                        </EmptyDescription>
+                                    </EmptyHeader>
+                                    <EmptyContent>
+                                        <ScanAgainButton libraryId={libraryId} scan={scan} size="default" />
+                                    </EmptyContent>
+                                </Empty>
+                            </CardContent>
+                        </Card>
                     )}
 
                     {groups.length === 0 && showEmptyState && audioFiles === 0 && (
-                        <MessagePanel
-                            as="h2"
-                            titleClassName="text-[18px] font-semibold"
-                            title="No audio files in this folder yet."
-                            body={
-                                <>
-                                    <p>Add music to this folder, then scan again.</p>
-                                    {failedNote}
-                                </>
-                            }
-                            actions={
-                                <>
-                                    <ScanAgainButton
-                                        libraryId={libraryId}
-                                        scan={scan}
-                                        size="default"
-                                        className="w-full sm:w-auto"
-                                    />
-                                    <Link
-                                        href="/"
-                                        className={cn(buttonVariants({ variant: 'ghost' }), 'w-full sm:w-auto')}
-                                    >
-                                        Choose another folder
-                                    </Link>
-                                </>
-                            }
-                        />
+                        <Card>
+                            <CardContent>
+                                <Empty className="p-0">
+                                    <EmptyHeader>
+                                        <EmptyMedia variant="icon">
+                                            <FolderOpen />
+                                        </EmptyMedia>
+                                        <EmptyTitle className="text-lg font-medium">
+                                            No audio files in this folder yet.
+                                        </EmptyTitle>
+                                        <EmptyDescription>
+                                            <p>Add music to this folder, then scan again.</p>
+                                            {failedNote}
+                                        </EmptyDescription>
+                                    </EmptyHeader>
+                                    <EmptyContent>
+                                        <ScanAgainButton libraryId={libraryId} scan={scan} size="default" />
+                                        <Button render={<Link href="/" />} variant="ghost" className="h-11">
+                                            Go to libraries
+                                        </Button>
+                                    </EmptyContent>
+                                </Empty>
+                            </CardContent>
+                        </Card>
                     )}
 
                     {groups.length === 0 && showResultsWhileScanning && audioFiles > 0 && (
-                        <MessagePanel
-                            as="h2"
-                            titleClassName="text-[18px] font-semibold"
-                            title="No duplicates found."
-                            body={
-                                <>
-                                    <p>
-                                        All {countLabel(audioFiles, 'audio file')} in this folder{' '}
-                                        {audioFiles === 1 ? 'sounds' : 'sound'} distinct.
-                                    </p>
-                                    {failedNote}
-                                </>
-                            }
-                            actions={
-                                <ScanAgainButton
-                                    libraryId={libraryId}
-                                    scan={scan}
-                                    size="default"
-                                    className="w-full sm:w-auto"
-                                />
-                            }
-                        />
+                        <Card>
+                            <CardContent>
+                                <Empty className="p-0">
+                                    <EmptyHeader>
+                                        <EmptyMedia variant="icon">
+                                            <CheckCircle2 />
+                                        </EmptyMedia>
+                                        <EmptyTitle className="text-lg font-medium">No duplicates found.</EmptyTitle>
+                                        <EmptyDescription>
+                                            <p>
+                                                All {countLabel(audioFiles, 'audio file')} in this folder{' '}
+                                                {audioFiles === 1 ? 'sounds' : 'sound'} distinct.
+                                            </p>
+                                            {failedNote}
+                                        </EmptyDescription>
+                                    </EmptyHeader>
+                                    <EmptyContent>
+                                        <ScanAgainButton libraryId={libraryId} scan={scan} size="default" />
+                                    </EmptyContent>
+                                </Empty>
+                            </CardContent>
+                        </Card>
                     )}
                 </div>
             )}

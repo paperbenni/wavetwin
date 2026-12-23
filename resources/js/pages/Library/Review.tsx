@@ -1,19 +1,23 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { Check, Loader2, ShieldCheck } from 'lucide-react';
+import { Archive, Check, CircleAlert, Info, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Disclosure } from '@/components/Disclosure';
+import { FileRow, FileStatusBadge } from '@/components/FileRow';
 import { LibraryOpenError } from '@/components/LibraryOpenError';
-import { ErrorAlert, MessagePanel, Panel } from '@/components/Panels';
 import { ReviewBar } from '@/components/shell/ReviewBar';
 import { PageShell } from '@/components/shell/PageShell';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
+import { Spinner } from '@/components/ui/spinner';
 import { countLabel, ensureNotMovedNotice, formatBytes, formatTime, joinParts, pluralize } from '@/lib/format';
 import { firstError, getLibraryError, isScanActive } from '@/lib/inertia';
 import type { CopySummary, PlanGroup, ReviewProps } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import { cn, pageTitleClass } from '@/lib/utils';
 
 const FAILURE_MESSAGES: Record<string, string> = {
     phrase_mismatch: 'The confirmation phrase did not match, so nothing was moved.',
@@ -33,14 +37,26 @@ function copyMeta(copy: CopySummary, includeFormat: boolean): string {
     return joinParts([copy.relativeDir, includeFormat ? copy.format : null, formatBytes(copy.sizeBytes ?? 0)]);
 }
 
-function RemovalRow({ copy }: { copy: CopySummary }) {
+function KeepingBadge() {
+    return <FileStatusBadge label="Keeping" icon={Check} variant="secondary" iconClassName="text-ok" />;
+}
+
+function RemovalFileRow({ copy }: { copy: CopySummary }) {
     return (
-        <div className="min-w-0">
-            <div className="break-words text-[14px] font-medium leading-snug">{copy.filename}</div>
-            <div className="mt-0.5 break-words text-[13px] leading-[1.45] text-muted-foreground">
-                {copyMeta(copy, false)}
-            </div>
-        </div>
+        <FileRow
+            filename={copy.filename}
+            meta={copyMeta(copy, false)}
+            badge={<FileStatusBadge label="Moving" icon={Archive} variant="outline" iconClassName="text-quarantine" />}
+        />
+    );
+}
+
+function GroupLabel({ index, total, title }: { index: number; total: number; title?: string }) {
+    return (
+        <p className="text-xs font-medium text-muted-foreground">
+            Group {index + 1} of {total}
+            {title ? ` · ${title}` : ''}
+        </p>
     );
 }
 
@@ -133,21 +149,30 @@ export default function LibraryReview() {
     const closedReview = (
         <PageShell maxWidth="review" focusHeading={false} header={header}>
             <div className="mx-auto max-w-xl">
-                <MessagePanel
-                    id="review-title"
-                    title="This review is already closed"
-                    body="It was completed or cancelled, and nothing more will move from this page."
-                    actions={
-                        <>
-                            <Link href={libraryHref} className={buttonVariants()}>
-                                Back to library
-                            </Link>
-                            <Link href={`${libraryHref}/removed`} className={buttonVariants({ variant: 'ghost' })}>
-                                View Recently removed
-                            </Link>
-                        </>
-                    }
-                />
+                <Card>
+                    <CardHeader>
+                        <h1 id="review-title" tabIndex={-1} className={cn(pageTitleClass, 'text-2xl sm:text-3xl')}>
+                            This review is already closed
+                        </h1>
+                    </CardHeader>
+                    <CardContent>
+                        <p className="text-sm leading-relaxed text-muted-foreground">
+                            It was completed or cancelled, and nothing more will move from this page.
+                        </p>
+                    </CardContent>
+                    <CardFooter className="flex flex-col gap-2 sm:flex-row">
+                        <Button render={<Link href={libraryHref} />} className="h-11 w-full sm:w-auto">
+                            Back to library
+                        </Button>
+                        <Button
+                            render={<Link href={`${libraryHref}/removed`} />}
+                            variant="ghost"
+                            className="h-11 w-full sm:w-auto"
+                        >
+                            View Recently removed
+                        </Button>
+                    </CardFooter>
+                </Card>
             </div>
         </PageShell>
     );
@@ -164,36 +189,40 @@ export default function LibraryReview() {
 
         return (
             <PageShell maxWidth="review" focusHeading={false} header={header}>
-                <Panel padded={false} className="mx-auto max-w-xl items-center gap-4 px-5 py-10 text-center sm:px-8">
-                    <div className="space-y-1">
-                        <h1 id="review-title" tabIndex={-1} className="page-title focus-target">
+                <Card className="mx-auto max-w-xl">
+                    <CardHeader className="items-center text-center">
+                        <h1 id="review-title" tabIndex={-1} className={cn(pageTitleClass, 'text-2xl sm:text-3xl')}>
                             Files were not moved
                         </h1>
-                    </div>
-                    <ErrorAlert
-                        id="review-failure-alert"
-                        tabIndex={-1}
-                        role="alert"
-                        className="focus-target w-full rounded-xl text-left"
-                    >
-                        {message}
-                    </ErrorAlert>
-                    <p className="max-w-md text-[14px] leading-relaxed text-muted-foreground">
-                        No files were moved or changed. The review is now closed. Open the group again to start a new
-                        review.
-                    </p>
-                    <div className="mt-1 flex w-full flex-col items-center justify-center gap-2 sm:flex-row">
-                        <Link href={libraryHref} className={cn(buttonVariants(), 'w-full sm:w-auto')}>
+                    </CardHeader>
+                    <CardContent className="flex flex-col items-center gap-4 text-center">
+                        <Alert
+                            id="review-failure-alert"
+                            tabIndex={-1}
+                            variant="destructive"
+                            className="w-full text-left outline-none"
+                        >
+                            <CircleAlert aria-hidden="true" />
+                            <AlertDescription>{message}</AlertDescription>
+                        </Alert>
+                        <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
+                            No files were moved or changed. The review is now closed. Open the group again to start a
+                            new review.
+                        </p>
+                    </CardContent>
+                    <CardFooter className="flex flex-col items-center justify-center gap-2 sm:flex-row">
+                        <Button render={<Link href={libraryHref} />} className="h-11 w-full sm:w-auto">
                             Back to library
-                        </Link>
-                        <Link
-                            href={`${libraryHref}/removed`}
-                            className={cn(buttonVariants({ variant: 'ghost' }), 'w-full sm:w-auto')}
+                        </Button>
+                        <Button
+                            render={<Link href={`${libraryHref}/removed`} />}
+                            variant="ghost"
+                            className="h-11 w-full sm:w-auto"
                         >
                             View Recently removed
-                        </Link>
-                    </div>
-                </Panel>
+                        </Button>
+                    </CardFooter>
+                </Card>
             </PageShell>
         );
     }
@@ -204,21 +233,30 @@ export default function LibraryReview() {
         if (code === 'no_eligible') {
             return (
                 <PageShell maxWidth="review" focusHeading={false} header={header}>
-                    <div className="space-y-5">
-                        <h1 id="review-title" tabIndex={-1} className="page-title focus-target">
+                    <div className="flex flex-col gap-5">
+                        <h1 id="review-title" tabIndex={-1} className={pageTitleClass}>
                             Review removal
                         </h1>
-                        <MessagePanel
-                            as="h2"
-                            titleClassName="text-[18px] font-semibold"
-                            title="Nothing to review right now"
-                            body="No group has a clear recommended keeper that can be handled in one step. Open a duplicate group to choose a keeper yourself."
-                            actions={
-                                <Link href={libraryHref} className={buttonVariants()}>
-                                    Back to library
-                                </Link>
-                            }
-                        />
+                        <Card>
+                            <CardContent>
+                                <Empty className="p-0">
+                                    <EmptyHeader>
+                                        <EmptyTitle className="text-lg font-medium">
+                                            Nothing to review right now
+                                        </EmptyTitle>
+                                        <EmptyDescription>
+                                            No group has a clear recommended keeper that can be handled in one step.
+                                            Open a duplicate group to choose a keeper yourself.
+                                        </EmptyDescription>
+                                    </EmptyHeader>
+                                    <EmptyContent>
+                                        <Button render={<Link href={libraryHref} />} className="h-11">
+                                            Back to library
+                                        </Button>
+                                    </EmptyContent>
+                                </Empty>
+                            </CardContent>
+                        </Card>
                     </div>
                 </PageShell>
             );
@@ -228,16 +266,28 @@ export default function LibraryReview() {
             return (
                 <PageShell maxWidth="review" focusHeading={false} header={header}>
                     <div className="mx-auto max-w-xl">
-                        <MessagePanel
-                            id="review-title"
-                            title="This review has expired"
-                            body="Removal reviews are valid for 15 minutes. Nothing was moved. Open the group again to start a new review."
-                            actions={
-                                <Link href={libraryHref} className={buttonVariants()}>
+                        <Card>
+                            <CardHeader>
+                                <h1
+                                    id="review-title"
+                                    tabIndex={-1}
+                                    className={cn(pageTitleClass, 'text-2xl sm:text-3xl')}
+                                >
+                                    This review has expired
+                                </h1>
+                            </CardHeader>
+                            <CardContent>
+                                <p className="text-sm leading-relaxed text-muted-foreground">
+                                    Removal reviews are valid for 15 minutes. Nothing was moved. Open the group again to
+                                    start a new review.
+                                </p>
+                            </CardContent>
+                            <CardFooter>
+                                <Button render={<Link href={libraryHref} />} className="h-11 w-full sm:w-auto">
                                     Back to library
-                                </Link>
-                            }
-                        />
+                                </Button>
+                            </CardFooter>
+                        </Card>
                     </div>
                 </PageShell>
             );
@@ -251,16 +301,28 @@ export default function LibraryReview() {
             return (
                 <PageShell maxWidth="review" focusHeading={false} header={header}>
                     <div className="mx-auto max-w-xl">
-                        <MessagePanel
-                            id="review-title"
-                            title="A scan is running"
-                            body="Wait for the scan to finish, then review removal from the library. Nothing was moved."
-                            actions={
-                                <Link href={libraryHref} className={buttonVariants()}>
+                        <Card>
+                            <CardHeader>
+                                <h1
+                                    id="review-title"
+                                    tabIndex={-1}
+                                    className={cn(pageTitleClass, 'text-2xl sm:text-3xl')}
+                                >
+                                    A scan is running
+                                </h1>
+                            </CardHeader>
+                            <CardContent>
+                                <p className="text-sm leading-relaxed text-muted-foreground">
+                                    Wait for the scan to finish, then review removal from the library. Nothing was
+                                    moved.
+                                </p>
+                            </CardContent>
+                            <CardFooter>
+                                <Button render={<Link href={libraryHref} />} className="h-11 w-full sm:w-auto">
                                     Back to library
-                                </Link>
-                            }
-                        />
+                                </Button>
+                            </CardFooter>
+                        </Card>
                     </div>
                 </PageShell>
             );
@@ -269,19 +331,24 @@ export default function LibraryReview() {
         return (
             <PageShell maxWidth="review" focusHeading={false} header={header}>
                 <div className="mx-auto max-w-xl">
-                    <MessagePanel
-                        id="review-title"
-                        title="This review is no longer available"
-                        body={
-                            unavailable?.message ||
-                            'The link may be incomplete, or the review expired or was already used. Nothing was moved.'
-                        }
-                        actions={
-                            <Link href={libraryHref} className={buttonVariants()}>
+                    <Card>
+                        <CardHeader>
+                            <h1 id="review-title" tabIndex={-1} className={cn(pageTitleClass, 'text-2xl sm:text-3xl')}>
+                                This review is no longer available
+                            </h1>
+                        </CardHeader>
+                        <CardContent>
+                            <p className="text-sm leading-relaxed text-muted-foreground">
+                                {unavailable?.message ||
+                                    'The link may be incomplete, or the review expired or was already used. Nothing was moved.'}
+                            </p>
+                        </CardContent>
+                        <CardFooter>
+                            <Button render={<Link href={libraryHref} />} className="h-11 w-full sm:w-auto">
                                 Back to library
-                            </Link>
-                        }
-                    />
+                            </Button>
+                        </CardFooter>
+                    </Card>
                 </div>
             </PageShell>
         );
@@ -303,189 +370,210 @@ export default function LibraryReview() {
 
     return (
         <PageShell maxWidth="review" focusHeading={false} header={header}>
-            <div className="space-y-5 sm:space-y-6">
-                <header className="space-y-2">
-                    <h1 id="review-title" tabIndex={-1} className="page-title focus-target">
+            <div className="flex flex-col gap-5 sm:gap-6">
+                <header className="flex flex-col gap-2">
+                    <h1 id="review-title" tabIndex={-1} className={pageTitleClass}>
                         Review removal
                     </h1>
-                    <p className="text-[14px] leading-relaxed text-muted-foreground sm:text-[15px]">{lede}</p>
+                    <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">{lede}</p>
                 </header>
 
-                <div className="grid gap-4 sm:gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
-                    <div className="min-w-0 space-y-4 sm:space-y-6 lg:col-start-1 lg:row-start-1">
-                        <Panel>
-                            <h2 className="text-[13px] font-medium text-muted-foreground">Keeping</h2>
-                            <ul className="space-y-4">
+                <div className="grid gap-4 sm:gap-6 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
+                    <div className="flex min-w-0 flex-col gap-4 sm:gap-6 lg:col-start-1 lg:row-start-1">
+                        <Card>
+                            <CardHeader>
+                                <CardTitle>Keeping</CardTitle>
+                                <CardDescription>
+                                    {groupsList.length === 1
+                                        ? 'The copy that stays in the library.'
+                                        : `The ${countLabel(groupsList.length, 'keeper')} that stay in the library.`}
+                                </CardDescription>
+                            </CardHeader>
+                            <CardContent className="flex flex-col gap-4">
                                 {groupsList.map((group, index) => (
-                                    <li
-                                        key={`${group.keeper.trackId}-${index}`}
-                                        className={cn(index > 0 && 'border-t border-border pt-4')}
-                                    >
+                                    <div key={`${group.keeper.trackId}-${index}`} className="flex flex-col gap-3">
+                                        {index > 0 && <Separator />}
                                         {bulk && (
-                                            <p className="mb-1 text-[12px] text-muted-foreground">
-                                                Group {index + 1} of {groupsList.length}
-                                            </p>
+                                            <GroupLabel
+                                                index={index}
+                                                total={groupsList.length}
+                                                title={
+                                                    group.title && group.title !== group.keeper.filename
+                                                        ? group.title
+                                                        : undefined
+                                                }
+                                            />
                                         )}
-                                        <div className="flex items-start gap-2">
-                                            <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-ok" />
-                                            <div className="min-w-0">
-                                                <div className="break-words text-[15px] font-semibold leading-snug">
-                                                    {group.keeper.filename}
-                                                </div>
-                                                <div className="mt-0.5 break-words text-[13px] leading-[1.45] text-muted-foreground">
-                                                    {copyMeta(group.keeper, true)}
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </li>
+                                        <FileRow
+                                            filename={group.keeper.filename}
+                                            meta={copyMeta(group.keeper, true)}
+                                            badge={<KeepingBadge />}
+                                        />
+                                    </div>
                                 ))}
-                            </ul>
-                        </Panel>
+                            </CardContent>
+                        </Card>
 
-                        <Panel>
-                            <h2 className="text-[16px] font-semibold">
-                                Moving to quarantine ({countLabel(removalCount, 'file')})
-                            </h2>
-                            {bulk ? (
-                                <div className="divide-y divide-border">
-                                    {groupsList.map((group, index) => (
-                                        <div
-                                            key={`${group.keeper.trackId}-${index}`}
-                                            className="py-4 first:pt-0 last:pb-0"
-                                        >
-                                            <p className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
-                                                <Check aria-hidden="true" className="size-3.5 shrink-0" />
-                                                <span className="min-w-0 truncate" title={group.keeper.filename}>
-                                                    Keeping {group.keeper.filename}
+                        <Card>
+                            <CardHeader>
+                                <CardTitle>Moving to quarantine ({countLabel(removalCount, 'file')})</CardTitle>
+                                <CardDescription>
+                                    These files move to the quarantine folder inside this library, so they can be
+                                    restored later.
+                                </CardDescription>
+                            </CardHeader>
+                            <CardContent className="flex flex-col gap-4">
+                                {bulk ? (
+                                    groupsList.map((group, index) => (
+                                        <div key={`${group.keeper.trackId}-${index}`} className="flex flex-col gap-3">
+                                            {index > 0 && <Separator />}
+                                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                                <GroupLabel
+                                                    index={index}
+                                                    total={groupsList.length}
+                                                    title={
+                                                        group.title && group.title !== group.keeper.filename
+                                                            ? group.title
+                                                            : undefined
+                                                    }
+                                                />
+                                                <span className="text-xs text-muted-foreground tabular-nums">
+                                                    {countLabel((group.removals ?? []).length, 'file')} moving
                                                 </span>
-                                            </p>
-                                            <div className="mt-3 space-y-3">
+                                            </div>
+                                            <FileRow
+                                                filename={group.keeper.filename}
+                                                meta={copyMeta(group.keeper, true)}
+                                                badge={<KeepingBadge />}
+                                            />
+                                            <div className="flex flex-col gap-3">
                                                 {(group.removals ?? []).map((copy) => (
-                                                    <RemovalRow key={copy.trackId} copy={copy} />
+                                                    <RemovalFileRow key={copy.trackId} copy={copy} />
                                                 ))}
                                             </div>
                                         </div>
-                                    ))}
-                                </div>
-                            ) : (
-                                <div className="space-y-3">
-                                    {(groupsList[0]?.removals ?? []).map((copy) => (
-                                        <RemovalRow key={copy.trackId} copy={copy} />
-                                    ))}
-                                </div>
-                            )}
-                        </Panel>
+                                    ))
+                                ) : (
+                                    <div className="flex flex-col gap-3">
+                                        {(groupsList[0]?.removals ?? []).map((copy) => (
+                                            <RemovalFileRow key={copy.trackId} copy={copy} />
+                                        ))}
+                                    </div>
+                                )}
+                            </CardContent>
+                        </Card>
                     </div>
 
                     <aside className="min-w-0 lg:sticky lg:top-24 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-start">
-                        <Panel className="gap-4">
-                            <h2 className="text-[16px] font-semibold">Confirm</h2>
-                            <p className="text-[20px] font-semibold leading-tight tnum">
-                                {countLabel(removalCount, 'file')} · {formatBytes(totalBytes)}
-                            </p>
-
-                            <div className="space-y-1">
-                                <p className="text-[13px] font-medium text-muted-foreground">Destination</p>
-                                <p className="text-[13px] leading-[1.45]">
-                                    <span className="font-mono">.wavetwin/trash</span> inside this library
+                        <Card>
+                            <CardHeader>
+                                <CardTitle>Confirm</CardTitle>
+                            </CardHeader>
+                            <CardContent className="flex flex-col gap-4">
+                                <p className="text-xl leading-tight font-semibold tabular-nums">
+                                    {countLabel(removalCount, 'file')} · {formatBytes(totalBytes)}
                                 </p>
-                                {trashRoot && (
-                                    <p className="font-mono text-[12px] leading-[1.5] text-muted-foreground wrap-anywhere">
-                                        {trashRoot}
+
+                                <div className="flex flex-col gap-1">
+                                    <p className="text-xs font-medium text-muted-foreground">Destination</p>
+                                    <p className="text-sm leading-relaxed">
+                                        <span className="font-mono">.wavetwin/trash</span> inside this library
                                     </p>
-                                )}
-                            </div>
-
-                            <p className="flex items-start gap-2 text-[13px] leading-[1.45] text-muted-foreground">
-                                <ShieldCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
-                                <span>Nothing is deleted. You can restore these files from Recently removed.</span>
-                            </p>
-
-                            <Separator />
-
-                            <form onSubmit={submitConfirm} className="space-y-3" noValidate>
-                                <div className="space-y-1.5">
-                                    <Label htmlFor="confirm-phrase" className="text-[13px] leading-relaxed">
-                                        Type{' '}
-                                        <code className="rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground">
-                                            {phrase}
-                                        </code>{' '}
-                                        to confirm
-                                    </Label>
-                                    <Input
-                                        id="confirm-phrase"
-                                        name="phrase"
-                                        value={phraseInput}
-                                        onChange={(event) => setPhraseInput(event.target.value)}
-                                        readOnly={submitting}
-                                        autoCapitalize="none"
-                                        autoCorrect="off"
-                                        spellCheck={false}
-                                        autoComplete="off"
-                                        placeholder={phrase}
-                                        aria-describedby={describedBy}
-                                        aria-invalid={Boolean(serverPhraseError)}
-                                        className="h-11 text-base sm:font-mono sm:text-[14px]"
-                                    />
-                                    <p
-                                        id="phrase-helper"
-                                        aria-live="polite"
-                                        className={cn(
-                                            'text-[13px] leading-[1.45]',
-                                            phraseMatches ? 'flex items-center gap-1 text-ok' : 'text-muted-foreground',
-                                        )}
-                                    >
-                                        {phraseMatches && <Check aria-hidden="true" className="size-4 shrink-0" />}
-                                        {helperText}
-                                    </p>
-                                    {serverPhraseError && (
-                                        <p
-                                            id="phrase-error"
-                                            role="alert"
-                                            className="text-[13px] leading-[1.45] text-destructive"
-                                        >
-                                            {serverPhraseError}
+                                    {trashRoot && (
+                                        <p className="font-mono text-xs leading-relaxed break-all text-muted-foreground">
+                                            {trashRoot}
                                         </p>
                                     )}
                                 </div>
 
-                                {scanning && (
-                                    <p
-                                        id="scan-note"
-                                        className="rounded-lg border border-border bg-muted/60 px-3 py-2 text-[13px] leading-[1.45] text-muted-foreground"
+                                <Alert>
+                                    <ShieldCheck aria-hidden="true" />
+                                    <AlertDescription>
+                                        Nothing is deleted. You can restore these files from Recently removed.
+                                    </AlertDescription>
+                                </Alert>
+
+                                <Separator />
+
+                                <form onSubmit={submitConfirm} noValidate>
+                                    <FieldGroup>
+                                        <Field data-invalid={Boolean(serverPhraseError)}>
+                                            <FieldLabel htmlFor="confirm-phrase" className="leading-relaxed">
+                                                Type{' '}
+                                                <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
+                                                    {phrase}
+                                                </code>{' '}
+                                                to confirm
+                                            </FieldLabel>
+                                            <Input
+                                                id="confirm-phrase"
+                                                name="phrase"
+                                                value={phraseInput}
+                                                onChange={(event) => setPhraseInput(event.target.value)}
+                                                readOnly={submitting}
+                                                autoCapitalize="none"
+                                                autoCorrect="off"
+                                                spellCheck={false}
+                                                autoComplete="off"
+                                                placeholder={phrase}
+                                                aria-describedby={describedBy}
+                                                aria-invalid={Boolean(serverPhraseError)}
+                                                className="h-11 font-mono"
+                                            />
+                                            <FieldDescription
+                                                id="phrase-helper"
+                                                aria-live="polite"
+                                                className={cn(phraseMatches && 'flex items-center gap-1 text-ok')}
+                                            >
+                                                {phraseMatches && (
+                                                    <Check aria-hidden="true" className="size-4 shrink-0" />
+                                                )}
+                                                {helperText}
+                                            </FieldDescription>
+                                            {serverPhraseError && (
+                                                <FieldError id="phrase-error">{serverPhraseError}</FieldError>
+                                            )}
+                                        </Field>
+                                    </FieldGroup>
+
+                                    {scanning && (
+                                        <Alert id="scan-note" className="mt-4">
+                                            <Info aria-hidden="true" />
+                                            <AlertDescription>
+                                                A scan is running. Removal is available when it finishes.
+                                            </AlertDescription>
+                                        </Alert>
+                                    )}
+
+                                    <Button
+                                        type="submit"
+                                        size="lg"
+                                        variant={phraseMatches && !scanning ? 'destructive' : 'secondary'}
+                                        disabled={!canSubmit}
+                                        aria-busy={submitting || undefined}
+                                        aria-describedby={describedBy}
+                                        className="mt-4 h-11 w-full"
                                     >
-                                        A scan is running. Removal is available when it finishes.
-                                    </p>
-                                )}
+                                        {submitting && <Spinner aria-hidden="true" data-icon="inline-start" />}
+                                        {submitting
+                                            ? 'Moving files...'
+                                            : `Move ${countLabel(removalCount, 'file')} to quarantine`}
+                                    </Button>
 
-                                <Button
-                                    type="submit"
-                                    size="lg"
-                                    variant={phraseMatches && !scanning ? 'destructive' : 'secondary'}
-                                    disabled={!canSubmit}
-                                    aria-busy={submitting || undefined}
-                                    aria-describedby={describedBy}
-                                    className="h-12 w-full"
-                                >
-                                    {submitting && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-                                    {submitting
-                                        ? 'Moving files...'
-                                        : `Move ${countLabel(removalCount, 'file')} to quarantine`}
-                                </Button>
-
-                                {expiresLabel && (
-                                    <p className="text-[12px] leading-[1.45] text-muted-foreground">
-                                        Expires at {expiresLabel}.
-                                    </p>
-                                )}
-                            </form>
-                        </Panel>
+                                    {expiresLabel && (
+                                        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+                                            Expires at {expiresLabel}.
+                                        </p>
+                                    )}
+                                </form>
+                            </CardContent>
+                        </Card>
                     </aside>
 
                     {bulk && skipped.length > 0 && (
                         <div className="min-w-0 lg:col-start-1 lg:row-start-2">
                             <Disclosure title={`Skipped groups (${skipped.length})`}>
-                                <ul className="space-y-1.5 text-muted-foreground">
+                                <ul className="flex flex-col gap-2 text-muted-foreground">
                                     {skipped.map((item, index) => (
                                         <li key={`${item.title}-${index}`}>
                                             <span className="font-medium text-foreground">{item.title}</span>:{' '}

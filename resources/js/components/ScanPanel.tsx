@@ -1,7 +1,8 @@
-import { CircleAlert, Loader2 } from 'lucide-react';
-import { Panel } from '@/components/Panels';
+import { CircleAlert } from 'lucide-react';
 import { ScanAgainButton } from '@/components/ScanAgainButton';
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
+import { Spinner } from '@/components/ui/spinner';
 import { isScanActive } from '@/lib/inertia';
 import type { ScanState } from '@/lib/types';
 
@@ -10,25 +11,25 @@ export function ScanPanel({ libraryId, scan }: { libraryId: string; scan: ScanSt
 
     if (phase === 'failed') {
         return (
-            <Panel role="alert" className="gap-3 border-quarantine/50 bg-quarantine-soft/50">
-                <div className="flex items-start gap-3">
-                    <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-quarantine" />
-                    <div className="min-w-0 space-y-1">
-                        <h2 className="text-[15px] font-semibold">The last scan did not finish.</h2>
-                        {scan.message && (
-                            <p className="text-[13px] leading-[1.45] text-foreground [overflow-wrap:anywhere]">
-                                {scan.message}
-                            </p>
-                        )}
-                        <p className="text-[13px] leading-[1.45] text-muted-foreground">
-                            Some results may already have changed. Fix the problem above, then scan again.
-                        </p>
-                    </div>
-                </div>
-                <div>
+            <Card role="alert" className="border-quarantine/50 bg-quarantine-soft/50">
+                <CardHeader>
+                    <CardTitle className="flex items-start gap-2 text-base">
+                        <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-quarantine" />
+                        <span>The last scan did not finish.</span>
+                    </CardTitle>
+                    {scan.message && (
+                        <CardDescription className="break-words text-foreground">{scan.message}</CardDescription>
+                    )}
+                </CardHeader>
+                <CardContent>
+                    <p className="text-sm leading-relaxed text-muted-foreground">
+                        Some results may already have changed. Fix the problem above, then scan again.
+                    </p>
+                </CardContent>
+                <CardFooter>
                     <ScanAgainButton libraryId={libraryId} scan={scan} size="default" />
-                </div>
-            </Panel>
+                </CardFooter>
+            </Card>
         );
     }
 
@@ -48,27 +49,31 @@ export function ScanPanel({ libraryId, scan }: { libraryId: string; scan: ScanSt
               : 'Comparing fingerprints';
 
     return (
-        <Panel className="gap-3">
-            <div className="flex items-center gap-2">
-                <Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin text-primary" />
-                <h2 className="text-[15px] font-semibold">{stepLabel}</h2>
-            </div>
-            <Progress value={isFingerprinting ? percent : null} aria-label={stepLabel} className="h-2" />
-            {isFingerprinting && (
-                <div className="space-y-0.5 text-[13px] leading-[1.45] text-muted-foreground">
-                    <p className="tnum">
-                        {completed} of {total} files · {percent}%
-                    </p>
-                    {scan.currentFile && (
-                        <p className="truncate" title={scan.currentFile}>
-                            Reading: {scan.currentFile}
+        <Card>
+            <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                    <Spinner aria-hidden="true" />
+                    <span>{stepLabel}</span>
+                </CardTitle>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+                {isFingerprinting && total > 0 && <Progress value={percent} aria-label={stepLabel} />}
+                {isFingerprinting && (
+                    <div className="flex flex-col gap-1 text-sm leading-relaxed text-muted-foreground">
+                        <p className="tabular-nums">
+                            {completed} of {total} files · {percent}%
                         </p>
-                    )}
-                </div>
-            )}
-            <p className="text-[13px] leading-[1.45] text-muted-foreground">
-                Results update here when the scan finishes. You can leave this page and come back.
-            </p>
-        </Panel>
+                        {scan.currentFile && (
+                            <p className="truncate" title={scan.currentFile}>
+                                Reading: {scan.currentFile}
+                            </p>
+                        )}
+                    </div>
+                )}
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                    Results update here when the scan finishes. You can leave this page and come back.
+                </p>
+            </CardContent>
+        </Card>
     );
 }

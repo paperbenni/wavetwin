@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/react';
 import { useEffect } from 'react';
-import { toast } from '@ui-sdk/react/toast';
+import { toast } from '@/components/ui/toast';
 
 type FlashToast = {
     type: 'success' | 'info' | 'warning' | 'error';

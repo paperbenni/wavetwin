@@ -1,12 +1,16 @@
 import { Head, router, usePage } from '@inertiajs/react';
-import { Eye, EyeOff, Loader2 } from 'lucide-react';
+import { CircleAlert, Eye, EyeOff, KeyRound } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { BrandLockup } from '@/components/Brand';
-import { ErrorAlert, Panel } from '@/components/Panels';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { Card, CardContent, CardDescription, CardFooter, CardHeader } from '@/components/ui/card';
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { Spinner } from '@/components/ui/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { LoginProps } from '@/lib/types';
+import { pageTitleClass } from '@/lib/utils';
 
 const WRONG_KEY_MESSAGE = 'That key is not correct. Check the terminal output and try again.';
 
@@ -126,70 +130,90 @@ export default function Login() {
                 <div className="mb-5">
                     <BrandLockup />
                 </div>
-                <Panel className="w-full max-w-sm gap-4 p-5 sm:p-6">
-                    <div className="space-y-1.5">
-                        <h1 className="page-title">Enter your access key</h1>
-                        <p className="text-[14px] leading-[1.5] text-muted-foreground">
+                <Card className="w-full max-w-sm">
+                    <CardHeader>
+                        <h1 tabIndex={-1} className={`${pageTitleClass} text-2xl sm:text-3xl`}>
+                            Enter your access key
+                        </h1>
+                        <CardDescription className="leading-relaxed">
                             Use the key printed in the terminal where Wave Twin is running.
-                        </p>
-                    </div>
+                        </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-4">
+                        {errorInfo && (
+                            <Alert variant="destructive" role="alert">
+                                <CircleAlert aria-hidden="true" />
+                                <AlertDescription>{errorInfo.message}</AlertDescription>
+                            </Alert>
+                        )}
 
-                    {errorInfo && (
-                        <ErrorAlert className="rounded-lg" role="alert">
-                            {errorInfo.message}
-                        </ErrorAlert>
-                    )}
-
-                    <form onSubmit={submit} className="space-y-4" noValidate>
-                        <div className="space-y-1.5">
-                            <Label htmlFor="access-key" className="text-[13px]">
-                                Access key
-                            </Label>
-                            <div className="relative">
-                                <Input
-                                    id="access-key"
-                                    name="key"
-                                    type={showKey ? 'text' : 'password'}
-                                    value={keyValue}
-                                    onChange={(event) => setKeyValue(event.target.value)}
-                                    autoComplete="off"
-                                    autoCapitalize="none"
-                                    autoCorrect="off"
-                                    spellCheck={false}
-                                    readOnly={pending}
-                                    className="pr-12 text-base"
-                                    aria-invalid={Boolean(errorInfo)}
-                                />
-                                <button
-                                    type="button"
-                                    onClick={() => setShowKey((current) => !current)}
-                                    aria-label={showKey ? 'Hide access key' : 'Show access key'}
-                                    title={showKey ? 'Hide access key' : 'Show access key'}
-                                    aria-pressed={showKey}
-                                    disabled={pending}
-                                    className="absolute top-0 right-0 inline-flex size-11 items-center justify-center rounded-lg text-muted-foreground transition-fast hover:bg-accent hover:text-foreground disabled:opacity-50"
-                                >
-                                    {showKey ? (
-                                        <EyeOff aria-hidden="true" className="size-[18px]" />
-                                    ) : (
-                                        <Eye aria-hidden="true" className="size-[18px]" />
-                                    )}
-                                </button>
-                            </div>
-                        </div>
-
+                        <form id="login-form" onSubmit={submit} noValidate>
+                            <FieldGroup>
+                                <Field data-invalid={Boolean(errorInfo)}>
+                                    <FieldLabel htmlFor="access-key">Access key</FieldLabel>
+                                    <InputGroup className="h-11">
+                                        <InputGroupAddon>
+                                            <KeyRound aria-hidden="true" />
+                                        </InputGroupAddon>
+                                        <InputGroupInput
+                                            id="access-key"
+                                            name="key"
+                                            type={showKey ? 'text' : 'password'}
+                                            value={keyValue}
+                                            onChange={(event) => setKeyValue(event.target.value)}
+                                            autoComplete="off"
+                                            autoCapitalize="none"
+                                            autoCorrect="off"
+                                            spellCheck={false}
+                                            readOnly={pending}
+                                            aria-invalid={Boolean(errorInfo)}
+                                        />
+                                        <InputGroupAddon align="inline-end" className="pr-1">
+                                            <Tooltip>
+                                                <TooltipTrigger
+                                                    render={
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            onClick={() => setShowKey((current) => !current)}
+                                                            aria-label={showKey ? 'Hide access key' : 'Show access key'}
+                                                            aria-pressed={showKey}
+                                                            disabled={pending}
+                                                            className="size-11"
+                                                        />
+                                                    }
+                                                >
+                                                    {showKey ? (
+                                                        <EyeOff aria-hidden="true" />
+                                                    ) : (
+                                                        <Eye aria-hidden="true" />
+                                                    )}
+                                                </TooltipTrigger>
+                                                <TooltipContent>
+                                                    {showKey ? 'Hide access key' : 'Show access key'}
+                                                </TooltipContent>
+                                            </Tooltip>
+                                        </InputGroupAddon>
+                                    </InputGroup>
+                                </Field>
+                            </FieldGroup>
+                        </form>
+                    </CardContent>
+                    <CardFooter>
                         <Button
                             type="submit"
+                            form="login-form"
                             size="lg"
                             disabled={pending}
                             aria-busy={pending || undefined}
-                            className="h-12 w-full"
+                            className="h-11 w-full"
                         >
-                            {pending && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+                            {pending && <Spinner aria-hidden="true" data-icon="inline-start" />}
                             {pending ? 'Unlocking...' : 'Unlock'}
                         </Button>
-                    </form>
-                </Panel>
+                    </CardFooter>
+                </Card>
             </main>
         </>
     );

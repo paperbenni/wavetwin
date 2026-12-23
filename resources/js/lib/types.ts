@@ -167,9 +167,12 @@ export type BrowseState = {
 };
 
 export type HomeProps = SharedProps & {
-    browse?: BrowseState | null;
     libraries?: LibrarySummary[];
     libraryError?: string | { message?: string } | null;
+};
+
+export type AddLibraryProps = SharedProps & {
+    browse: BrowseState;
 };
 
 export type Overview = {

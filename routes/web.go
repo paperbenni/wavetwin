@@ -16,6 +16,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 	route.Get("/logout", webhandlers.Logout).Name("logout")
 
 	route.Get("/", webhandlers.Home).Name("home")
+	route.Get("/libraries/new", webhandlers.AddLibrary).Name("libraries.create")
 	route.Post("/libraries", webhandlers.StoreLibrary).Name("libraries.store")
 	route.Post("/libraries/{id}/forget", webhandlers.ForgetLibrary).Name("libraries.forget")
 	route.Get("/libraries/{id}", webhandlers.LibraryIndex).Name("libraries.show")

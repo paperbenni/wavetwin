@@ -1,16 +1,40 @@
 import { Link, router } from '@inertiajs/react';
-import { Check, CheckCircle2, CircleAlert, Loader2, Undo2, X } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Undo2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { countLabel, ensureNotMovedNotice, formatBytes, restoreConflictDetails } from '@/lib/format';
 import type { LibraryNotice } from '@/lib/types';
-import { cn } from '@/lib/utils';
 
 interface LibraryNoticePanelProps {
     libraryId: string;
     notice: LibraryNotice;
     signature: string;
     onDismiss: () => void;
+}
+
+function DismissButton({ onDismiss }: { onDismiss: () => void }) {
+    return (
+        <Tooltip>
+            <TooltipTrigger
+                render={
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="Dismiss"
+                        onClick={onDismiss}
+                        className="size-11 shrink-0"
+                    />
+                }
+            >
+                <X aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent>Dismiss</TooltipContent>
+        </Tooltip>
+    );
 }
 
 export function LibraryNoticePanel({ libraryId, notice, signature, onDismiss }: LibraryNoticePanelProps) {
@@ -44,32 +68,28 @@ export function LibraryNoticePanel({ libraryId, notice, signature, onDismiss }: 
 
     if (notice.type === 'false_positive') {
         return (
-            <div role="status" className="flex items-start gap-3 rounded-xl border border-border bg-card p-4 sm:p-5">
-                <Check aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-ok" />
-                <div className="min-w-0 flex-1 space-y-2">
-                    <h2 ref={headingRef} tabIndex={-1} className="focus-target text-[14px] font-medium leading-snug">
+            <Alert role="status" className="pr-14">
+                <CheckCircle2 aria-hidden="true" className="text-ok" />
+                <div className="flex min-w-0 flex-col gap-2">
+                    <h2 ref={headingRef} tabIndex={-1} className="text-sm leading-snug font-medium outline-none">
                         Marked as false positive. The files were not changed. This group will be skipped when Wave Twin
                         looks for duplicates.
                     </h2>
-                    <Link
-                        href={`/libraries/${libraryId}/false-positives`}
-                        className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), '-ml-2')}
-                    >
-                        View false positives
-                    </Link>
+                    <div>
+                        <Button
+                            render={<Link href={`/libraries/${libraryId}/false-positives`} />}
+                            variant="ghost"
+                            size="sm"
+                            className="h-11"
+                        >
+                            View false positives
+                        </Button>
+                    </div>
                 </div>
-                <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Dismiss"
-                    title="Dismiss"
-                    onClick={onDismiss}
-                    className="-mr-2 -mt-2 shrink-0"
-                >
-                    <X aria-hidden="true" className="size-4" />
-                </Button>
-            </div>
+                <AlertAction>
+                    <DismissButton onDismiss={onDismiss} />
+                </AlertAction>
+            </Alert>
         );
     }
 
@@ -78,16 +98,16 @@ export function LibraryNoticePanel({ libraryId, notice, signature, onDismiss }: 
         const batchId = notice.batchId;
 
         return (
-            <div role="status" className="flex items-start gap-3 rounded-xl border border-ok/30 bg-ok-soft p-4 sm:p-5">
-                <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-ok" />
-                <div className="min-w-0 flex-1 space-y-1">
-                    <h2 ref={headingRef} tabIndex={-1} className="focus-target text-[17px] font-semibold leading-snug">
+            <Alert role="status" className="pr-14">
+                <CheckCircle2 aria-hidden="true" className="text-ok" />
+                <div className="flex min-w-0 flex-col gap-1">
+                    <h2 ref={headingRef} tabIndex={-1} className="text-base leading-snug font-semibold outline-none">
                         Moved {countLabel(count, 'file')} to quarantine.
                     </h2>
-                    <p className="text-[14px] leading-[1.5] text-foreground">
+                    <AlertDescription className="text-foreground">
                         {formatBytes(notice.totalBytes ?? 0)} is now in this library's quarantine folder. Nothing was
                         deleted.
-                    </p>
+                    </AlertDescription>
                     <div className="flex flex-wrap items-center gap-2 pt-2">
                         {batchId && (
                             <Button
@@ -97,68 +117,57 @@ export function LibraryNoticePanel({ libraryId, notice, signature, onDismiss }: 
                                 disabled={restorePending}
                                 aria-busy={restorePending || undefined}
                                 onClick={() => restoreBatch(batchId)}
+                                className="h-11"
                             >
                                 {restorePending ? (
-                                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                                    <Spinner aria-hidden="true" data-icon="inline-start" />
                                 ) : (
-                                    <Undo2 aria-hidden="true" className="size-4" />
+                                    <Undo2 aria-hidden="true" data-icon="inline-start" />
                                 )}
                                 {restorePending ? 'Restoring...' : `Restore ${countLabel(count, 'file')}`}
                             </Button>
                         )}
-                        <Link
-                            href={`/libraries/${libraryId}/removed`}
-                            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), '-ml-2')}
+                        <Button
+                            render={<Link href={`/libraries/${libraryId}/removed`} />}
+                            variant="ghost"
+                            size="sm"
+                            className="h-11"
                         >
                             View Recently removed
-                        </Link>
+                        </Button>
                     </div>
                 </div>
-                <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Dismiss"
-                    title="Dismiss"
-                    onClick={onDismiss}
-                    className="-mr-2 -mt-2 shrink-0"
-                >
-                    <X aria-hidden="true" className="size-4" />
-                </Button>
-            </div>
+                <AlertAction>
+                    <DismissButton onDismiss={onDismiss} />
+                </AlertAction>
+            </Alert>
         );
     }
 
     if (notice.status === 'restored') {
         return (
-            <div role="status" className="flex items-start gap-3 rounded-xl border border-ok/30 bg-ok-soft p-4 sm:p-5">
-                <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-ok" />
-                <div className="min-w-0 flex-1 space-y-1">
-                    <h2 ref={headingRef} tabIndex={-1} className="focus-target text-[17px] font-semibold leading-snug">
+            <Alert role="status" className="pr-14">
+                <CheckCircle2 aria-hidden="true" className="text-ok" />
+                <div className="flex min-w-0 flex-col gap-1">
+                    <h2 ref={headingRef} tabIndex={-1} className="text-base leading-snug font-semibold outline-none">
                         Restored {countLabel(notice.fileCount ?? 0, 'file')} to{' '}
                         {(notice.fileCount ?? 0) === 1 ? 'its original folder' : 'their original folders'}.
                     </h2>
                     <div className="pt-1">
-                        <Link
-                            href={`/libraries/${libraryId}/removed`}
-                            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), '-ml-2')}
+                        <Button
+                            render={<Link href={`/libraries/${libraryId}/removed`} />}
+                            variant="ghost"
+                            size="sm"
+                            className="h-11"
                         >
                             View Recently removed
-                        </Link>
+                        </Button>
                     </div>
                 </div>
-                <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Dismiss"
-                    title="Dismiss"
-                    onClick={onDismiss}
-                    className="-mr-2 -mt-2 shrink-0"
-                >
-                    <X aria-hidden="true" className="size-4" />
-                </Button>
-            </div>
+                <AlertAction>
+                    <DismissButton onDismiss={onDismiss} />
+                </AlertAction>
+            </Alert>
         );
     }
 
@@ -174,31 +183,30 @@ export function LibraryNoticePanel({ libraryId, notice, signature, onDismiss }: 
             : ensureNotMovedNotice(notice.message, 'The files could not be restored');
 
     return (
-        <div
-            role="alert"
-            className="flex items-start gap-3 rounded-xl border border-destructive/50 bg-destructive/5 p-4 sm:p-5"
-        >
-            <CircleAlert aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-destructive" />
-            <div className="min-w-0 flex-1 space-y-1">
-                <h2 ref={headingRef} tabIndex={-1} className="focus-target text-[17px] font-semibold leading-snug">
+        <Alert variant="destructive" role="alert" className="pr-14">
+            <CircleAlert aria-hidden="true" />
+            <div className="flex min-w-0 flex-col gap-1">
+                <h2 ref={headingRef} tabIndex={-1} className="text-base leading-snug font-semibold outline-none">
                     Could not restore these files
                 </h2>
-                <p className="text-[14px] leading-[1.5] text-foreground">{body}</p>
+                <AlertDescription className="text-foreground">{body}</AlertDescription>
                 {existingPaths.length > 0 && (
                     <>
-                        <p className="mt-2 font-medium text-foreground">These paths already exist:</p>
-                        <ul className="mt-1 space-y-1 font-mono text-[12px] leading-[1.5] text-destructive wrap-anywhere">
+                        <p className="mt-2 text-sm font-medium text-foreground">These paths already exist:</p>
+                        <ul className="mt-1 flex flex-col gap-1 font-mono text-xs leading-relaxed break-words text-destructive">
                             {existingPaths.map((path, index) => (
                                 <li key={`${path}-${index}`}>{path}</li>
                             ))}
                         </ul>
-                        <p className="mt-2 text-muted-foreground">Move or rename those files, then try again.</p>
+                        <p className="mt-2 text-sm text-muted-foreground">
+                            Move or rename those files, then try again.
+                        </p>
                     </>
                 )}
                 {conflictMessages.length > 0 && (
                     <>
-                        <p className="mt-2 font-medium text-foreground">Conflicts:</p>
-                        <ul className="mt-1 space-y-1 text-[12px] leading-[1.5] text-destructive wrap-anywhere">
+                        <p className="mt-2 text-sm font-medium text-foreground">Conflicts:</p>
+                        <ul className="mt-1 flex flex-col gap-1 text-xs leading-relaxed break-words text-destructive">
                             {conflictMessages.map((message, index) => (
                                 <li key={`${message}-${index}`}>{message}</li>
                             ))}
@@ -206,25 +214,19 @@ export function LibraryNoticePanel({ libraryId, notice, signature, onDismiss }: 
                     </>
                 )}
                 <div className="flex flex-wrap items-center gap-2 pt-2">
-                    <Link
-                        href={`/libraries/${libraryId}/removed`}
-                        className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), '-ml-2')}
+                    <Button
+                        render={<Link href={`/libraries/${libraryId}/removed`} />}
+                        variant="ghost"
+                        size="sm"
+                        className="h-11"
                     >
                         View Recently removed
-                    </Link>
+                    </Button>
                 </div>
             </div>
-            <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="Dismiss"
-                title="Dismiss"
-                onClick={onDismiss}
-                className="-mr-2 -mt-2 shrink-0"
-            >
-                <X aria-hidden="true" className="size-4" />
-            </Button>
-        </div>
+            <AlertAction>
+                <DismissButton onDismiss={onDismiss} />
+            </AlertAction>
+        </Alert>
     );
 }

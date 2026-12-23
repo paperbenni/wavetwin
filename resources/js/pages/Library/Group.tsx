@@ -1,20 +1,23 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { ChevronLeft, Flag, Loader2 } from 'lucide-react';
+import { ChevronLeft, Flag, FlagOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { AudioDeckProvider } from '@/components/AudioDeck';
-import { CopyCard } from '@/components/CopyCard';
-import { KeeperChooser } from '@/components/KeeperChooser';
+import { ComparisonPlayer } from '@/components/group/ComparisonPlayer';
+import { ComparisonTable } from '@/components/group/ComparisonTable';
+import { QualityBreakdown } from '@/components/group/QualityBreakdown';
 import { LibraryOpenError } from '@/components/LibraryOpenError';
 import { MatchProof } from '@/components/MatchProof';
-import { MessagePanel } from '@/components/Panels';
 import { LibraryBar } from '@/components/shell/LibraryBar';
 import { PageShell } from '@/components/shell/PageShell';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
+import { Spinner } from '@/components/ui/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { countLabel, formatBytes, joinParts } from '@/lib/format';
 import { groupTagline, keeperValidity, normalizePairs, tabCountsFrom } from '@/lib/group';
 import { firstError, getLibraryError, isScanActive } from '@/lib/inertia';
-import type { GroupDetail, GroupProps } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import type { GroupProps } from '@/lib/types';
+import { pageTitleClass } from '@/lib/utils';
 
 export default function LibraryGroup() {
     const page = usePage<GroupProps>();
@@ -31,15 +34,17 @@ export default function LibraryGroup() {
 
     const copies = group?.copies ?? [];
     const pairs = normalizePairs(group, props.pairwise);
-    const initialKeeper = copies.find((copy) => copy.recommended)?.trackId ?? copies[0]?.trackId ?? 0;
-    const [selectedId, setSelectedId] = useState<number>(initialKeeper);
+    const initialRecommended = copies.find((copy) => copy.recommended)?.trackId ?? copies[0]?.trackId ?? 0;
+    const [selectedId, setSelectedId] = useState<number>(initialRecommended);
+    const [activeListenId, setActiveListenId] = useState<number>(initialRecommended);
     const [fpPending, setFpPending] = useState(false);
     const [reviewPending, setReviewPending] = useState(false);
     const fpInFlight = useRef(false);
     const reviewInFlight = useRef(false);
 
     useEffect(() => {
-        setSelectedId(initialKeeper);
+        setSelectedId(initialRecommended);
+        setActiveListenId(initialRecommended);
         // Reset only when the opened group changes.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [group?.id]);
@@ -101,8 +106,6 @@ export default function LibraryGroup() {
         );
     };
 
-    const countsFallback = { ...counts };
-
     const subline = group
         ? joinParts([
               groupTagline(group),
@@ -113,63 +116,63 @@ export default function LibraryGroup() {
 
     return (
         <PageShell
-            maxWidth="group"
+            maxWidth="library"
             header={
                 <LibraryBar
                     library={library}
                     libraries={libraries}
                     authEnabled={authEnabled}
                     activeTab="duplicates"
-                    counts={countsFallback}
+                    counts={counts}
                     scan={scan}
-                    maxWidth="group"
                 />
             }
         >
             {libraryError ? (
                 <LibraryOpenError message={libraryError} />
             ) : !group ? (
-                <MessagePanel
-                    title="This group is no longer a duplicate."
-                    body="The library changed since you opened this page, for example after a new scan or a false positive mark. No files were changed."
-                    actions={
-                        <Link href={libraryHref} className={cn(buttonVariants())}>
-                            Back to library
-                        </Link>
-                    }
-                />
+                <Card className="mx-auto max-w-xl">
+                    <Empty>
+                        <EmptyHeader>
+                            <EmptyMedia variant="icon">
+                                <FlagOff />
+                            </EmptyMedia>
+                            <h1 tabIndex={-1} className={pageTitleClass}>
+                                This group is no longer a duplicate.
+                            </h1>
+                            <EmptyDescription>
+                                The library changed since you opened this page, for example after a new scan or a false
+                                positive mark. No files were changed.
+                            </EmptyDescription>
+                        </EmptyHeader>
+                        <EmptyContent>
+                            <Button render={<Link href={libraryHref} />} className="h-11">
+                                Back to library
+                            </Button>
+                        </EmptyContent>
+                    </Empty>
+                </Card>
             ) : (
-                <div className="space-y-6 sm:space-y-8">
-                    <header className="space-y-3">
-                        <nav
-                            aria-label="Breadcrumb"
-                            className="flex items-center gap-1 text-[13px] text-muted-foreground"
-                        >
+                <div className="flex flex-col gap-6 sm:gap-8">
+                    <header className="flex flex-col gap-3">
+                        <nav aria-label="Breadcrumb">
                             <Link
                                 href={libraryHref}
-                                className="inline-flex min-h-11 items-center gap-1 rounded-lg px-1 transition-fast hover:text-foreground"
+                                className="inline-flex min-h-11 items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
                             >
                                 <ChevronLeft aria-hidden="true" className="size-4 sm:hidden" />
                                 Duplicates
                             </Link>
-                            <span aria-hidden="true" className="hidden sm:inline">
-                                /
-                            </span>
-                            <span className="hidden min-w-0 truncate sm:inline" title={group.title}>
-                                {group.title}
-                            </span>
                         </nav>
                         <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0">
                                 <h1
                                     tabIndex={-1}
-                                    className="focus-target break-words text-[18px] font-semibold leading-snug tracking-normal"
+                                    className="text-xl leading-snug font-semibold tracking-tight break-words outline-none"
                                 >
                                     {group.title}
                                 </h1>
-                                {subline && (
-                                    <p className="mt-1 text-[13px] leading-[1.45] text-muted-foreground">{subline}</p>
-                                )}
+                                {subline && <p className="mt-1 text-sm text-muted-foreground">{subline}</p>}
                             </div>
                             <Button
                                 type="button"
@@ -177,38 +180,41 @@ export default function LibraryGroup() {
                                 size="sm"
                                 disabled={busy}
                                 onClick={markFalsePositive}
-                                className="hidden shrink-0 md:inline-flex"
+                                className="hidden h-11 shrink-0 md:inline-flex"
                             >
                                 {fpPending ? (
-                                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                                    <Spinner aria-hidden="true" data-icon="inline-start" />
                                 ) : (
-                                    <Flag aria-hidden="true" className="size-4" />
+                                    <Flag aria-hidden="true" data-icon="inline-start" />
                                 )}
                                 {fpPending ? 'Marking...' : 'Mark as false positive'}
                             </Button>
-                            <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                disabled={busy}
-                                onClick={markFalsePositive}
-                                aria-label="Mark as false positive"
-                                title="Mark as false positive"
-                                className="shrink-0 md:hidden"
-                            >
-                                {fpPending ? (
-                                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                                ) : (
-                                    <Flag aria-hidden="true" className="size-4" />
-                                )}
-                            </Button>
+                            <Tooltip>
+                                <TooltipTrigger
+                                    render={
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="icon"
+                                            disabled={busy}
+                                            onClick={markFalsePositive}
+                                            aria-label="Mark as false positive"
+                                            className="size-11 shrink-0 md:hidden"
+                                        />
+                                    }
+                                >
+                                    {fpPending ? <Spinner aria-hidden="true" /> : <Flag aria-hidden="true" />}
+                                </TooltipTrigger>
+                                <TooltipContent>Mark as false positive</TooltipContent>
+                            </Tooltip>
                         </div>
                     </header>
 
-                    <KeeperChooser
+                    <ComparisonTable
                         copies={copies}
                         selectedId={selectedId}
                         onSelect={setSelectedId}
+                        activeListenId={activeListenId}
                         valid={validity.valid}
                         unmatched={validity.unmatched}
                         scanning={scanning}
@@ -217,25 +223,11 @@ export default function LibraryGroup() {
                         serverError={serverError}
                     />
 
-                    <section aria-labelledby="listen-heading" className="space-y-3">
-                        <h2 id="listen-heading" className="text-[16px] font-semibold">
-                            Listen and compare
-                        </h2>
-                        <AudioDeckProvider>
-                            <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
-                                {copies.map((copy) => (
-                                    <CopyCard
-                                        key={copy.trackId}
-                                        copy={copy}
-                                        group={group as GroupDetail}
-                                        isKeeper={copy.trackId === selectedId}
-                                    />
-                                ))}
-                            </div>
-                        </AudioDeckProvider>
-                    </section>
+                    <ComparisonPlayer copies={copies} activeId={activeListenId} onActiveChange={setActiveListenId} />
 
-                    <MatchProof copies={copies} pairs={pairs} busy={busy} onMarkFalsePositive={markFalsePositive} />
+                    <QualityBreakdown copies={copies} />
+
+                    <MatchProof copies={copies} pairs={pairs} />
                 </div>
             )}
         </PageShell>

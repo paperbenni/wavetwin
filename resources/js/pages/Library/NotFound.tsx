@@ -1,9 +1,12 @@
 import { Link, usePage } from '@inertiajs/react';
-import { MessagePanel } from '@/components/Panels';
+import { FolderOpen } from 'lucide-react';
 import { HomeBar } from '@/components/shell/HomeBar';
 import { PageShell } from '@/components/shell/PageShell';
-import { buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import type { LibraryNotFoundProps } from '@/lib/types';
+import { pageTitleClass } from '@/lib/utils';
 
 export default function LibraryNotFound() {
     const page = usePage<LibraryNotFoundProps>();
@@ -11,21 +14,33 @@ export default function LibraryNotFound() {
 
     return (
         <PageShell
-            maxWidth="narrow"
-            header={<HomeBar authEnabled={authEnabled} maxWidth="narrow" />}
+            maxWidth="library"
+            header={<HomeBar authEnabled={authEnabled} maxWidth="library" />}
             mainClassName="flex min-h-[calc(100dvh-4rem)] items-center justify-center"
         >
-            <div className="w-full">
-                <MessagePanel
-                    title="Library not found"
-                    body="This library is not on this computer's list. It may have been forgotten, or Wave Twin was started with a different data folder."
-                    actions={
-                        <Link href="/" className={buttonVariants()}>
-                            Go to Home
-                        </Link>
-                    }
-                />
-            </div>
+            <Card className="mx-auto w-full max-w-xl">
+                <CardContent>
+                    <Empty className="p-0">
+                        <EmptyHeader>
+                            <EmptyMedia variant="icon">
+                                <FolderOpen />
+                            </EmptyMedia>
+                            <h1 tabIndex={-1} className={pageTitleClass}>
+                                Library not found
+                            </h1>
+                            <EmptyDescription>
+                                This library is not on this computer's list. It may have been forgotten, or Wave Twin
+                                was started with a different data folder.
+                            </EmptyDescription>
+                        </EmptyHeader>
+                        <EmptyContent>
+                            <Button render={<Link href="/" />} className="h-11">
+                                Go to Home
+                            </Button>
+                        </EmptyContent>
+                    </Empty>
+                </CardContent>
+            </Card>
         </PageShell>
     );
 }

@@ -1,6 +1,6 @@
 # Wave Twin
 
-Wave Twin finds duplicate music by sound on your computer. Scan a folder, listen to matching copies side by side, choose the copy to keep, and move the extras into a quarantine folder you can restore from. Wave Twin never permanently deletes audio files.
+Wave Twin finds duplicate music by sound on your computer. Add a music folder as a library, listen to matching copies side by side, choose the copy to keep, and move the extras into a quarantine folder you can restore from. Wave Twin never permanently deletes audio files.
 
 ## Requirements
 
@@ -66,9 +66,9 @@ The app runs on a fresh data folder and a fresh checkout without a separate migr
 
 ## How it works
 
-- **Home**: browse folders on the computer, open a folder to scan it, and see recent libraries. Hidden folders and symbolic links are skipped.
+- **Home**: see your libraries and choose Add library to pick a folder on the computer and start scanning it. Hidden folders and symbolic links are skipped.
 - **Library overview**: see audio file count, duplicate group count, reclaimable space, scan progress, unreadable files, folder warnings and recovery warnings. Scans run in the background and the page polls progress.
-- **Group**: compare all copies with metadata, quality scores and explicit pairwise similarity, listen with built-in audio players and Range streaming, choose any copy as keeper, then review removal or mark the whole group as a false positive. A keeper is only valid when every other copy directly matches it.
+- **Group**: compare all copies in one aligned table with metadata, quality scores and explicit pairwise similarity, listen with one shared player and Range streaming that keeps the position when you switch copies, choose any copy as keeper, then review removal or mark the whole group as a false positive. A keeper is only valid when every other copy directly matches it.
 - **Review removal**: every plan is single use, expires after 15 minutes and shows the exact files, destination trash root and typed confirmation phrase. A rejected confirmation returns HTTP 422 and consumes the token; no files move on any rejection.
 - **Recently removed**: quarantine batches stay in `<library root>/.wavetwin/trash/<batch>`. Restore is all or nothing and never overwrites an existing file; conflicts list the target paths and leave every file in place.
 - **False positives**: excluded pairs are skipped in future analyses. Enabling a pair checks it as a duplicate again.
@@ -87,7 +87,7 @@ The app runs on a fresh data folder and a fresh checkout without a separate migr
 ## Stack and layout
 
 - Laravel for Go (`go.laravel.com`) with routes, middleware, sessions, CSRF, validation, Inertia responses, flash data, console commands and feature test helpers.
-- Inertia React v3, React 19, Tailwind CSS v4, shadcn starter components and Vite Plus for the single page frontend.
+- Inertia React v3, React 19, Tailwind CSS v4, shadcn components with UI SDK primitives and Vite Plus for the single page frontend.
 - SQLite per library through pure-Go `modernc.org/sqlite`, plus a JSON registry in the data folder.
 
 Key packages:

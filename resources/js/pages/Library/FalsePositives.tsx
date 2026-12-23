@@ -1,15 +1,20 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { Flag, RefreshCw } from 'lucide-react';
 import { useRef, useState } from 'react';
+import { FileRow } from '@/components/FileRow';
 import { LibraryOpenError } from '@/components/LibraryOpenError';
-import { MessagePanel, Panel } from '@/components/Panels';
 import { LibraryBar } from '@/components/shell/LibraryBar';
 import { PageShell } from '@/components/shell/PageShell';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { Separator } from '@/components/ui/separator';
+import { Spinner } from '@/components/ui/spinner';
 import { formatDate, formatRatio, formatSeconds, joinParts } from '@/lib/format';
 import { tabCountsFrom } from '@/lib/group';
 import { getLibraryError } from '@/lib/inertia';
 import type { FalsePositivePair, FalsePositivesProps } from '@/lib/types';
+import { pageTitleClass } from '@/lib/utils';
 
 function PairCard({
     pair,
@@ -29,40 +34,35 @@ function PairCard({
     ]);
 
     return (
-        <Panel className="gap-4 sm:flex-row sm:items-end sm:justify-between">
-            <div className="min-w-0 flex-1 space-y-3">
-                <div className="space-y-3">
-                    <div className="min-w-0">
-                        <div className="break-words text-[14px] font-medium leading-snug">{pair.filenameA}</div>
-                        <div className="mt-0.5 break-words font-mono text-[12px] text-muted-foreground">
-                            {pair.relativeDirA?.trim() || 'In library root'}
-                        </div>
-                    </div>
-                    <div className="min-w-0">
-                        <div className="break-words text-[14px] font-medium leading-snug">{pair.filenameB}</div>
-                        <div className="mt-0.5 break-words font-mono text-[12px] text-muted-foreground">
-                            {pair.relativeDirB?.trim() || 'In library root'}
-                        </div>
-                    </div>
-                </div>
-                <p className="text-[13px] leading-[1.45] text-muted-foreground tnum">{metrics}</p>
-            </div>
-            <Button
-                type="button"
-                variant="outline"
-                disabled={disabled}
-                aria-busy={pending || undefined}
-                onClick={onEnable}
-                className="w-full shrink-0 sm:w-auto"
-            >
-                {pending ? (
-                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                ) : (
-                    <RefreshCw aria-hidden="true" className="size-4" />
-                )}
-                {pending ? 'Checking...' : 'Check as duplicates again'}
-            </Button>
-        </Panel>
+        <Card>
+            <CardHeader>
+                <CardTitle className="text-base">False positive pair</CardTitle>
+                <CardDescription>Wave Twin skips this pair when it looks for duplicates.</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+                <FileRow filename={pair.filenameA} meta={pair.relativeDirA?.trim() || 'In library root'} metaMono />
+                <Separator />
+                <FileRow filename={pair.filenameB} meta={pair.relativeDirB?.trim() || 'In library root'} metaMono />
+                <p className="text-sm leading-relaxed text-muted-foreground tabular-nums">{metrics}</p>
+            </CardContent>
+            <CardFooter className="justify-end">
+                <Button
+                    type="button"
+                    variant="outline"
+                    disabled={disabled}
+                    aria-busy={pending || undefined}
+                    onClick={onEnable}
+                    className="h-11 w-full sm:w-auto"
+                >
+                    {pending ? (
+                        <Spinner aria-hidden="true" data-icon="inline-start" />
+                    ) : (
+                        <RefreshCw aria-hidden="true" data-icon="inline-start" />
+                    )}
+                    {pending ? 'Checking...' : 'Check as duplicates again'}
+                </Button>
+            </CardFooter>
+        </Card>
     );
 }
 
@@ -110,7 +110,7 @@ export default function LibraryFalsePositives() {
 
     return (
         <PageShell
-            maxWidth="narrow"
+            maxWidth="library"
             header={
                 <LibraryBar
                     library={library}
@@ -119,38 +119,49 @@ export default function LibraryFalsePositives() {
                     activeTab="false-positives"
                     counts={counts}
                     scan={scan}
-                    maxWidth="narrow"
                 />
             }
         >
             {libraryError ? (
                 <LibraryOpenError message={libraryError} />
             ) : (
-                <div className="space-y-6">
-                    <header className="space-y-2">
-                        <h1 tabIndex={-1} className="page-title focus-target">
+                <div className="mx-auto flex max-w-3xl flex-col gap-6">
+                    <header className="flex flex-col gap-2">
+                        <h1 tabIndex={-1} className={pageTitleClass}>
                             False positives
                         </h1>
-                        <p className="text-[14px] leading-relaxed text-muted-foreground sm:text-[15px]">
+                        <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
                             Pairs marked as not duplicates. Wave Twin skips them when it looks for duplicates. No files
                             are changed.
                         </p>
                     </header>
 
                     {pairs.length === 0 ? (
-                        <MessagePanel
-                            as="h2"
-                            titleClassName="text-[18px] font-semibold"
-                            title="No false positives marked."
-                            body="If files are grouped but are not really the same recording, open the group and choose Mark as false positive. They will be skipped from then on."
-                            actions={
-                                <Link href={libraryHref} className={buttonVariants({ variant: 'outline' })}>
-                                    Back to library
-                                </Link>
-                            }
-                        />
+                        <Card>
+                            <CardContent>
+                                <Empty className="p-0">
+                                    <EmptyHeader>
+                                        <EmptyMedia variant="icon">
+                                            <Flag />
+                                        </EmptyMedia>
+                                        <EmptyTitle className="text-lg font-medium">
+                                            No false positives marked.
+                                        </EmptyTitle>
+                                        <EmptyDescription>
+                                            If files are grouped but are not really the same recording, open the group
+                                            and choose Mark as false positive. They will be skipped from then on.
+                                        </EmptyDescription>
+                                    </EmptyHeader>
+                                    <EmptyContent>
+                                        <Button render={<Link href={libraryHref} />} variant="outline" className="h-11">
+                                            Back to library
+                                        </Button>
+                                    </EmptyContent>
+                                </Empty>
+                            </CardContent>
+                        </Card>
                     ) : (
-                        <div className="space-y-4">
+                        <div className="flex flex-col gap-4">
                             {pairs.map((pair) => (
                                 <PairCard
                                     key={pair.pair}

@@ -1,17 +1,20 @@
 import { Link, usePage } from '@inertiajs/react';
-import { toast } from '@ui-sdk/react/toast';
+import { toast } from '@/components/ui/toast';
+import { Archive } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Disclosure } from '@/components/Disclosure';
 import { LibraryOpenError } from '@/components/LibraryOpenError';
-import { MessagePanel } from '@/components/Panels';
 import { RemovedBatchCard } from '@/components/removed/RemovedBatchCard';
 import { LibraryBar } from '@/components/shell/LibraryBar';
 import { PageShell } from '@/components/shell/PageShell';
-import { buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { countLabel } from '@/lib/format';
 import { tabCountsFrom } from '@/lib/group';
 import { getLibraryError, pickRestoreResult, useFlash } from '@/lib/inertia';
 import type { RemovedProps, RestoreResult } from '@/lib/types';
+import { pageTitleClass } from '@/lib/utils';
 
 export default function LibraryRemoved() {
     const page = usePage<RemovedProps>();
@@ -62,7 +65,7 @@ export default function LibraryRemoved() {
 
     return (
         <PageShell
-            maxWidth="narrow"
+            maxWidth="library"
             header={
                 <LibraryBar
                     library={library}
@@ -71,38 +74,46 @@ export default function LibraryRemoved() {
                     activeTab="removed"
                     counts={counts}
                     scan={scan}
-                    maxWidth="narrow"
                 />
             }
         >
             {libraryError ? (
                 <LibraryOpenError message={libraryError} />
             ) : (
-                <div className="space-y-6">
-                    <header className="space-y-2">
-                        <h1 tabIndex={-1} className="page-title focus-target">
+                <div className="mx-auto flex max-w-3xl flex-col gap-6">
+                    <header className="flex flex-col gap-2">
+                        <h1 tabIndex={-1} className={pageTitleClass}>
                             Recently removed
                         </h1>
-                        <p className="text-[14px] leading-relaxed text-muted-foreground sm:text-[15px]">
+                        <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
                             Moved files stay in the quarantine folder inside this library. Wave Twin never permanently
                             deletes audio files.
                         </p>
                     </header>
 
                     {batches.length === 0 ? (
-                        <MessagePanel
-                            as="h2"
-                            titleClassName="text-[18px] font-semibold"
-                            title="No files in quarantine."
-                            body="When you remove extra copies, they wait here so you can restore them."
-                            actions={
-                                <Link href={libraryHref} className={buttonVariants({ variant: 'outline' })}>
-                                    Back to library
-                                </Link>
-                            }
-                        />
+                        <Card>
+                            <CardContent>
+                                <Empty className="p-0">
+                                    <EmptyHeader>
+                                        <EmptyMedia variant="icon">
+                                            <Archive />
+                                        </EmptyMedia>
+                                        <EmptyTitle className="text-lg font-medium">No files in quarantine.</EmptyTitle>
+                                        <EmptyDescription>
+                                            When you remove extra copies, they wait here so you can restore them.
+                                        </EmptyDescription>
+                                    </EmptyHeader>
+                                    <EmptyContent>
+                                        <Button render={<Link href={libraryHref} />} variant="outline" className="h-11">
+                                            Back to library
+                                        </Button>
+                                    </EmptyContent>
+                                </Empty>
+                            </CardContent>
+                        </Card>
                     ) : (
-                        <div className="space-y-4">
+                        <div className="flex flex-col gap-4">
                             {batches.map((batch) => (
                                 <RemovedBatchCard
                                     key={batch.id}
@@ -121,7 +132,7 @@ export default function LibraryRemoved() {
                             batch, delete its folder there yourself. Wave Twin never deletes it for you.
                         </p>
                         {trashRoot && (
-                            <p className="mt-2 font-mono text-[12px] leading-[1.5] text-muted-foreground wrap-anywhere">
+                            <p className="mt-2 font-mono text-xs leading-relaxed break-all text-muted-foreground">
                                 {trashRoot}
                             </p>
                         )}

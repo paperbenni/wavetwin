@@ -1,10 +1,13 @@
-import { router } from '@inertiajs/react';
-import { ArrowUp, ChevronRight, Folder, Home, Loader2 } from 'lucide-react';
+import { Link, router } from '@inertiajs/react';
+import { ArrowUp, ChevronLeft, ChevronRight, CircleAlert, Folder, Home, Plus } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
-import { ErrorAlert, Panel } from '@/components/Panels';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Empty, EmptyDescription } from '@/components/ui/empty';
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { Spinner } from '@/components/ui/spinner';
 import type { BrowseState } from '@/lib/types';
 
 interface FolderPickerProps {
@@ -16,9 +19,9 @@ export function FolderPicker({ browse, pathError }: FolderPickerProps) {
     const directories = browse.directories ?? [];
     const [pathInput, setPathInput] = useState(browse.path ?? '');
     const [browsePending, setBrowsePending] = useState(false);
-    const [scanPending, setScanPending] = useState(false);
+    const [addPending, setAddPending] = useState(false);
     const browseInFlight = useRef(false);
-    const scanInFlight = useRef(false);
+    const addInFlight = useRef(false);
     const [localError, setLocalError] = useState<string | null>(null);
 
     const browseTo = (target: string) => {
@@ -31,7 +34,7 @@ export function FolderPicker({ browse, pathError }: FolderPickerProps) {
         setLocalError(null);
         setPathInput(target);
         router.get(
-            '/',
+            '/libraries/new',
             { browse: target },
             {
                 only: ['browse'],
@@ -60,22 +63,26 @@ export function FolderPicker({ browse, pathError }: FolderPickerProps) {
         browseTo(pathInput);
     };
 
-    const submitScan = (event: FormEvent<HTMLFormElement>) => {
+    const submitAdd = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        if (scanInFlight.current) {
+        if (!pathInput.trim()) {
+            setLocalError('Enter a folder path to add as a library.');
+            return;
+        }
+        if (addInFlight.current) {
             return;
         }
 
-        scanInFlight.current = true;
-        setScanPending(true);
+        addInFlight.current = true;
+        setAddPending(true);
         router.post(
             '/libraries',
             { path: pathInput },
             {
                 preserveScroll: true,
                 onFinish: () => {
-                    scanInFlight.current = false;
-                    setScanPending(false);
+                    addInFlight.current = false;
+                    setAddPending(false);
                 },
             },
         );
@@ -88,138 +95,145 @@ export function FolderPicker({ browse, pathError }: FolderPickerProps) {
     const showHome = Boolean(browse.home && browse.path !== browse.home);
 
     return (
-        <Panel className="gap-4">
-            <div>
-                <h2 className="text-[16px] font-semibold">Scan a folder</h2>
-                <p className="mt-1 text-[13px] leading-[1.45] text-muted-foreground">
+        <Card>
+            <CardHeader>
+                <CardTitle>Choose a folder</CardTitle>
+                <CardDescription>
                     Pick a folder on this computer. Hidden folders and symbolic links are skipped.
-                </p>
-            </div>
+                </CardDescription>
+            </CardHeader>
 
-            <form onSubmit={submitBrowse} noValidate>
-                <div className="space-y-1.5">
-                    <Label htmlFor="folder-path" className="text-[13px]">
-                        Folder path
-                    </Label>
-                    <Input
-                        id="folder-path"
-                        name="path"
-                        value={pathInput}
-                        onChange={(event) => {
-                            setPathInput(event.target.value);
-                            if (localError) {
-                                setLocalError(null);
-                            }
-                        }}
-                        className="font-mono text-base sm:text-[14px]"
-                        autoComplete="off"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        aria-invalid={Boolean(fieldError || hasBrowseError)}
-                        aria-describedby={
-                            fieldError ? 'folder-path-error' : hasBrowseError ? 'browse-error' : undefined
-                        }
-                    />
-                    {fieldError && (
-                        <p id="folder-path-error" className="text-[13px] leading-[1.45] text-destructive">
-                            {fieldError}
-                        </p>
+            <CardContent className="flex flex-col gap-4">
+                <form onSubmit={submitBrowse} noValidate>
+                    <FieldGroup>
+                        <Field data-invalid={Boolean(fieldError)}>
+                            <FieldLabel htmlFor="folder-path">Folder path</FieldLabel>
+                            <InputGroup className="h-11">
+                                <InputGroupAddon>
+                                    <Folder aria-hidden="true" />
+                                </InputGroupAddon>
+                                <InputGroupInput
+                                    id="folder-path"
+                                    name="path"
+                                    value={pathInput}
+                                    onChange={(event) => {
+                                        setPathInput(event.target.value);
+                                        if (localError) {
+                                            setLocalError(null);
+                                        }
+                                    }}
+                                    className="font-mono"
+                                    autoComplete="off"
+                                    autoCapitalize="none"
+                                    autoCorrect="off"
+                                    spellCheck={false}
+                                    aria-invalid={Boolean(fieldError)}
+                                    aria-describedby={
+                                        fieldError ? 'folder-path-error' : hasBrowseError ? 'browse-error' : undefined
+                                    }
+                                />
+                            </InputGroup>
+                            {fieldError && <FieldError id="folder-path-error">{fieldError}</FieldError>}
+                        </Field>
+                    </FieldGroup>
+                </form>
+
+                {(showUp || showHome) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                        {showUp && (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                aria-label="Go to parent folder"
+                                disabled={browsePending}
+                                onClick={() => goToTarget(browse.parent)}
+                                className="h-11"
+                            >
+                                {browsePending ? (
+                                    <Spinner aria-hidden="true" data-icon="inline-start" />
+                                ) : (
+                                    <ArrowUp aria-hidden="true" data-icon="inline-start" />
+                                )}
+                                Up
+                            </Button>
+                        )}
+                        {showHome && (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                aria-label="Go to home folder"
+                                disabled={browsePending}
+                                onClick={() => goToTarget(browse.home)}
+                                className="h-11"
+                            >
+                                <Home aria-hidden="true" data-icon="inline-start" />
+                                Home
+                            </Button>
+                        )}
+                    </div>
+                )}
+
+                <div className="flex flex-col gap-2">
+                    <div className="text-sm font-medium">Subfolders ({directories.length})</div>
+                    {hasBrowseError && (
+                        <Alert id="browse-error" variant="destructive">
+                            <CircleAlert aria-hidden="true" />
+                            <AlertDescription>{browseError}</AlertDescription>
+                        </Alert>
                     )}
+                    <div className="max-h-64 overflow-y-auto rounded-lg border">
+                        {directories.length === 0 ? (
+                            <Empty className="p-4">
+                                <EmptyDescription>
+                                    No subfolders here. You can still add this folder as a library.
+                                </EmptyDescription>
+                            </Empty>
+                        ) : (
+                            <ul className="divide-y">
+                                {directories.map((directory) => (
+                                    <li key={directory.path}>
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            disabled={browsePending}
+                                            onClick={() => browseTo(directory.path)}
+                                            className="h-11 w-full justify-start gap-2 rounded-none px-3"
+                                        >
+                                            <Folder aria-hidden="true" data-icon="inline-start" />
+                                            <span className="min-w-0 flex-1 truncate text-left">{directory.name}</span>
+                                            <ChevronRight aria-hidden="true" data-icon="inline-end" />
+                                        </Button>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                    </div>
                 </div>
-            </form>
+            </CardContent>
 
-            {(showUp || showHome) && (
-                <div className="flex flex-wrap items-center gap-2">
-                    {showUp && (
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            aria-label="Go to parent folder"
-                            disabled={browsePending}
-                            onClick={() => goToTarget(browse.parent)}
-                        >
-                            {browsePending ? (
-                                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                            ) : (
-                                <ArrowUp aria-hidden="true" className="size-4" />
-                            )}
-                            Up
-                        </Button>
-                    )}
-                    {showHome && (
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            aria-label="Go to home folder"
-                            disabled={browsePending}
-                            onClick={() => goToTarget(browse.home)}
-                        >
-                            <Home aria-hidden="true" className="size-4" />
-                            Home
-                        </Button>
-                    )}
-                </div>
-            )}
-
-            <div className="space-y-1.5">
-                <div className="text-[13px] font-medium">Subfolders ({directories.length})</div>
-                <div className="max-h-64 overflow-y-auto rounded-lg border border-border">
-                    {hasBrowseError && directories.length === 0 ? (
-                        <div className="p-3">
-                            <ErrorAlert id="browse-error" className="rounded-lg">
-                                {browseError}
-                            </ErrorAlert>
-                        </div>
-                    ) : directories.length === 0 ? (
-                        <p className="p-4 text-[13px] leading-[1.45] text-muted-foreground">
-                            No subfolders here. You can still scan this folder.
-                        </p>
-                    ) : (
-                        <ul>
-                            {hasBrowseError && (
-                                <li className="border-b border-border p-3">
-                                    <ErrorAlert id="browse-error" className="rounded-lg">
-                                        {browseError}
-                                    </ErrorAlert>
-                                </li>
-                            )}
-                            {directories.map((directory) => (
-                                <li key={directory.path} className="border-b border-border last:border-b-0">
-                                    <button
-                                        type="button"
-                                        disabled={browsePending}
-                                        onClick={() => browseTo(directory.path)}
-                                        className="flex min-h-11 w-full items-center gap-2 px-3 text-left text-[14px] transition-fast hover:bg-accent/40 disabled:opacity-50"
-                                    >
-                                        <Folder aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                                        <span className="min-w-0 flex-1 truncate">{directory.name}</span>
-                                        <ChevronRight
-                                            aria-hidden="true"
-                                            className="size-4 shrink-0 text-muted-foreground"
-                                        />
-                                    </button>
-                                </li>
-                            ))}
-                        </ul>
-                    )}
-                </div>
-            </div>
-
-            <form onSubmit={submitScan}>
-                <Button
-                    type="submit"
-                    size="lg"
-                    disabled={scanPending}
-                    aria-busy={scanPending || undefined}
-                    className="h-12 w-full"
-                >
-                    {scanPending && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-                    {scanPending ? 'Opening folder...' : 'Scan this folder'}
+            <CardFooter className="flex flex-col gap-2 sm:flex-row sm:justify-between">
+                <Button render={<Link href="/" />} variant="ghost" className="h-11 w-full sm:w-auto">
+                    <ChevronLeft aria-hidden="true" data-icon="inline-start" />
+                    Cancel
                 </Button>
-            </form>
-        </Panel>
+                <form onSubmit={submitAdd} className="w-full sm:w-auto">
+                    <Button
+                        type="submit"
+                        disabled={addPending}
+                        aria-busy={addPending || undefined}
+                        className="h-11 w-full sm:w-auto"
+                    >
+                        {addPending ? (
+                            <Spinner aria-hidden="true" data-icon="inline-start" />
+                        ) : (
+                            <Plus aria-hidden="true" data-icon="inline-start" />
+                        )}
+                        {addPending ? 'Adding library...' : 'Add library'}
+                    </Button>
+                </form>
+            </CardFooter>
+        </Card>
     );
 }

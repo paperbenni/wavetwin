@@ -1,7 +1,9 @@
 import { router } from '@inertiajs/react';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { isScanActive } from '@/lib/inertia';
 import type { ScanState } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -53,24 +55,64 @@ export function ScanAgainButton({
         );
     };
 
+    if (iconOnlyOnMobile) {
+        return (
+            <>
+                <Tooltip>
+                    <TooltipTrigger
+                        render={
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="icon"
+                                disabled={scanning}
+                                aria-label={label}
+                                aria-busy={pending || undefined}
+                                onClick={startScan}
+                                className={cn('size-11 shrink-0 sm:hidden', className)}
+                            />
+                        }
+                    >
+                        {scanning ? <Spinner aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+                    </TooltipTrigger>
+                    <TooltipContent>{label}</TooltipContent>
+                </Tooltip>
+                <Button
+                    type="button"
+                    variant="outline"
+                    size={size}
+                    disabled={scanning}
+                    aria-busy={pending || undefined}
+                    onClick={startScan}
+                    className={cn('hidden h-11 shrink-0 sm:inline-flex', fullWidth && 'w-full', className)}
+                >
+                    {scanning ? (
+                        <Spinner aria-hidden="true" data-icon="inline-start" />
+                    ) : (
+                        <RefreshCw aria-hidden="true" data-icon="inline-start" />
+                    )}
+                    {label}
+                </Button>
+            </>
+        );
+    }
+
     return (
         <Button
             type="button"
             variant="outline"
             size={size}
             disabled={scanning}
-            aria-label={iconOnlyOnMobile ? label : undefined}
-            title={iconOnlyOnMobile ? label : undefined}
             aria-busy={pending || undefined}
             onClick={startScan}
-            className={cn(iconOnlyOnMobile && 'w-11 px-0 sm:w-auto sm:px-3', fullWidth && 'w-full', className)}
+            className={cn('h-11', fullWidth && 'w-full', className)}
         >
             {scanning ? (
-                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                <Spinner aria-hidden="true" data-icon="inline-start" />
             ) : (
-                <RefreshCw aria-hidden="true" className="size-4" />
+                <RefreshCw aria-hidden="true" data-icon="inline-start" />
             )}
-            <span className={cn(iconOnlyOnMobile && 'hidden sm:inline')}>{label}</span>
+            {label}
         </Button>
     );
 }

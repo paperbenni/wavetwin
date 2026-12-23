@@ -1,20 +1,32 @@
 import { Link, router } from '@inertiajs/react';
-import { Check, ChevronDown, Folder, Lock, Menu } from 'lucide-react';
+import { Check, ChevronDown, Folder, FolderPlus, Lock, Menu, X } from 'lucide-react';
 import { useState } from 'react';
 import { BrandLink } from '@/components/Brand';
 import { ScanAgainButton } from '@/components/ScanAgainButton';
 import { LockLink } from '@/components/shell/HomeBar';
-import { containerClasses, containerPadding, type ContainerWidth } from '@/components/shell/PageShell';
+import { containerClasses, containerPadding } from '@/components/shell/PageShell';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
     DropdownMenu,
     DropdownMenuContent,
+    DropdownMenuGroup,
     DropdownMenuItem,
+    DropdownMenuLabel,
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Separator } from '@/components/ui/separator';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
+import {
+    Sheet,
+    SheetClose,
+    SheetContent,
+    SheetDescription,
+    SheetHeader,
+    SheetTitle,
+    SheetTrigger,
+} from '@/components/ui/sheet';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { LibraryRef, LibrarySummary, LibraryTab, ScanState } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -31,7 +43,6 @@ interface LibraryBarProps {
     activeTab: LibraryTab;
     counts?: TabCounts;
     scan?: ScanState | null;
-    maxWidth?: ContainerWidth;
 }
 
 function LibrarySwitcher({
@@ -52,52 +63,62 @@ function LibrarySwitcher({
                     <Button
                         type="button"
                         variant="ghost"
-                        className={cn(
-                            'h-11 justify-start gap-2 px-2.5 text-[14px] font-medium',
-                            compact ? 'min-w-0 flex-1' : 'max-w-[280px]',
-                        )}
+                        className={cn('h-11 justify-start gap-2 px-2.5', compact ? 'min-w-0 flex-1' : 'max-w-[280px]')}
                     />
                 }
             >
-                {!compact && <Folder aria-hidden="true" className="size-4 text-muted-foreground" />}
+                {!compact && <Folder aria-hidden="true" data-icon="inline-start" />}
                 <span className="truncate">{library?.name || 'Library'}</span>
-                <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                <ChevronDown aria-hidden="true" data-icon="inline-end" />
             </DropdownMenuTrigger>
-            <DropdownMenuContent
-                align="start"
-                className="w-[min(22rem,calc(100vw-2rem))] rounded-xl border-border p-1.5 shadow-lg"
-            >
-                {libraries.map((item) => (
-                    <DropdownMenuItem
-                        key={item.id}
-                        onSelect={() => {
-                            if (item.id !== currentId) {
-                                router.visit(`/libraries/${item.id}`);
-                            }
-                        }}
-                        className="min-h-11 items-start gap-2 rounded-lg px-2.5 py-2"
-                    >
-                        <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                                <span className="truncate font-medium">{item.name}</span>
-                                {item.id === currentId && (
-                                    <>
-                                        <Check aria-hidden="true" className="size-4 shrink-0 text-primary" />
-                                        <span className="sr-only">Current library</span>
-                                    </>
-                                )}
-                            </div>
-                            <div className="truncate font-mono text-[12px] text-muted-foreground" title={item.root}>
-                                {item.root}
-                            </div>
-                        </div>
+            <DropdownMenuContent align="start" className="w-[min(22rem,calc(100vw-2rem))]">
+                {libraries.length > 0 && (
+                    <>
+                        <DropdownMenuLabel className="text-xs text-muted-foreground">Libraries</DropdownMenuLabel>
+                        <DropdownMenuGroup>
+                            {libraries.map((item) => (
+                                <DropdownMenuItem
+                                    key={item.id}
+                                    onSelect={() => {
+                                        if (item.id !== currentId) {
+                                            router.visit(`/libraries/${item.id}`);
+                                        }
+                                    }}
+                                    className="min-h-11 items-start gap-2 px-2.5 py-2"
+                                >
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-2">
+                                            <span className="truncate font-medium">{item.name}</span>
+                                            {item.id === currentId && (
+                                                <>
+                                                    <Check aria-hidden="true" className="text-primary" />
+                                                    <span className="sr-only">Current library</span>
+                                                </>
+                                            )}
+                                        </div>
+                                        <div
+                                            className="truncate font-mono text-xs text-muted-foreground"
+                                            title={item.root}
+                                        >
+                                            {item.root}
+                                        </div>
+                                    </div>
+                                </DropdownMenuItem>
+                            ))}
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
+                    </>
+                )}
+                <DropdownMenuGroup>
+                    <DropdownMenuItem onSelect={() => router.visit('/libraries/new')} className="min-h-11 gap-2 px-2.5">
+                        <FolderPlus aria-hidden="true" />
+                        Add library
                     </DropdownMenuItem>
-                ))}
-                {libraries.length > 0 && <DropdownMenuSeparator />}
-                <DropdownMenuItem onSelect={() => router.visit('/')} className="min-h-11 rounded-lg px-2.5">
-                    <Folder aria-hidden="true" className="size-4 text-muted-foreground" />
-                    Scan another folder
-                </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => router.visit('/')} className="min-h-11 gap-2 px-2.5">
+                        <Folder aria-hidden="true" />
+                        All libraries
+                    </DropdownMenuItem>
+                </DropdownMenuGroup>
             </DropdownMenuContent>
         </DropdownMenu>
     );
@@ -110,16 +131,10 @@ export function LibraryBar({
     activeTab,
     counts = {},
     scan,
-    maxWidth = 'library',
 }: LibraryBarProps) {
     const [sheetOpen, setSheetOpen] = useState(false);
     const id = library?.id ?? '';
     const base = `/libraries/${id}`;
-
-    const closeAndVisit = (href: string) => {
-        setSheetOpen(false);
-        router.visit(href);
-    };
 
     const tabs: Array<{ key: LibraryTab; label: string; href: string; count?: number }> = [
         { key: 'duplicates', label: 'Duplicates', href: base, count: counts.duplicates },
@@ -134,16 +149,16 @@ export function LibraryBar({
 
     return (
         <header className="sticky top-0 z-40 bg-background">
-            <div className="border-b border-border">
+            <div className="border-b">
                 <div
                     className={cn(
                         'mx-auto hidden h-16 w-full items-center gap-3 lg:flex',
                         containerPadding,
-                        containerClasses[maxWidth],
+                        containerClasses.library,
                     )}
                 >
                     <BrandLink />
-                    <span aria-hidden="true" className="h-6 w-px bg-border" />
+                    <Separator orientation="vertical" className="h-6" />
                     <LibrarySwitcher library={library} libraries={libraries} />
                     {authEnabled && (
                         <div className="ml-auto">
@@ -155,114 +170,158 @@ export function LibraryBar({
                     className={cn(
                         'mx-auto flex h-14 w-full items-center gap-1 lg:hidden',
                         containerPadding,
-                        containerClasses[maxWidth],
+                        containerClasses.library,
                     )}
                 >
                     <BrandLink showWordmark={false} />
                     <LibrarySwitcher library={library} libraries={libraries} compact />
-                    <Sheet open={sheetOpen} onOpenChange={setSheetOpen} side="right">
-                        <SheetTrigger
-                            render={
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    aria-label="Menu"
-                                    title="Menu"
-                                    className="shrink-0"
-                                />
-                            }
-                        >
-                            <Menu aria-hidden="true" className="size-5" />
-                        </SheetTrigger>
-                        <SheetContent className="gap-0 p-0">
-                            <SheetHeader className="border-b border-border px-4 py-3 pr-14">
-                                <SheetTitle className="text-[15px]">Menu</SheetTitle>
+                    <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+                        <Tooltip>
+                            <TooltipTrigger
+                                render={
+                                    <SheetTrigger
+                                        render={
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="icon"
+                                                aria-label="Menu"
+                                                className="size-11 shrink-0"
+                                            />
+                                        }
+                                    />
+                                }
+                            >
+                                <Menu aria-hidden="true" />
+                            </TooltipTrigger>
+                            <TooltipContent>Menu</TooltipContent>
+                        </Tooltip>
+                        <SheetContent side="right" showCloseButton={false} className="gap-0 p-0">
+                            <SheetHeader className="border-b px-4 py-3 pr-16">
+                                <SheetTitle>Menu</SheetTitle>
                                 <SheetDescription className="sr-only">
                                     Recent libraries, scan controls and lock
                                 </SheetDescription>
                             </SheetHeader>
-                            <div className="flex-1 overflow-y-auto p-4">
-                                <section aria-labelledby="sheet-recent-libraries">
+                            <Tooltip>
+                                <TooltipTrigger
+                                    render={
+                                        <SheetClose
+                                            render={
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    aria-label="Close menu"
+                                                    className="absolute top-3 right-3 size-11"
+                                                />
+                                            }
+                                        />
+                                    }
+                                >
+                                    <X aria-hidden="true" />
+                                </TooltipTrigger>
+                                <TooltipContent>Close menu</TooltipContent>
+                            </Tooltip>
+                            <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+                                <section aria-labelledby="sheet-recent-libraries" className="flex flex-col gap-1">
                                     <h2
                                         id="sheet-recent-libraries"
-                                        className="px-2 pb-1 text-[13px] font-medium text-muted-foreground"
+                                        className="px-2 pb-1 text-xs font-medium text-muted-foreground"
                                     >
                                         Recent libraries
                                     </h2>
                                     {libraries.length > 0 ? (
-                                        <ul className="space-y-1">
+                                        <ul className="flex flex-col gap-1">
                                             {libraries.map((item) => (
                                                 <li key={item.id}>
-                                                    <button
+                                                    <Button
                                                         type="button"
+                                                        variant="ghost"
                                                         onClick={() => {
                                                             setSheetOpen(false);
                                                             if (item.id !== id) {
                                                                 router.visit(`/libraries/${item.id}`);
                                                             }
                                                         }}
-                                                        className="flex min-h-11 w-full items-start gap-2 rounded-lg px-2 py-2 text-left transition-fast hover:bg-accent"
+                                                        className="h-auto min-h-11 w-full justify-start items-start gap-2 px-2 py-2 text-left whitespace-normal"
                                                     >
-                                                        <div className="min-w-0 flex-1">
-                                                            <div className="truncate text-sm font-medium">
+                                                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                                            <span className="truncate text-sm font-medium">
                                                                 {item.name}
-                                                            </div>
-                                                            <div
-                                                                className="truncate font-mono text-[12px] text-muted-foreground"
+                                                            </span>
+                                                            <span
+                                                                className="truncate font-mono text-xs font-normal text-muted-foreground"
                                                                 title={item.root}
                                                             >
                                                                 {item.root}
-                                                            </div>
-                                                        </div>
+                                                            </span>
+                                                        </span>
                                                         {item.id === id && (
                                                             <>
-                                                                <Check
-                                                                    aria-hidden="true"
-                                                                    className="mt-0.5 size-4 shrink-0 text-primary"
-                                                                />
+                                                                <Check aria-hidden="true" className="text-primary" />
                                                                 <span className="sr-only">Current library</span>
                                                             </>
                                                         )}
-                                                    </button>
+                                                    </Button>
                                                 </li>
                                             ))}
                                         </ul>
                                     ) : (
-                                        <p className="px-2 py-2 text-[13px] text-muted-foreground">
-                                            No libraries yet. Scan a folder to get started.
+                                        <p className="px-2 py-2 text-sm text-muted-foreground">
+                                            No libraries yet. Add a music folder to get started.
                                         </p>
                                     )}
                                 </section>
-                                <Separator className="my-4" />
-                                <button
-                                    type="button"
-                                    onClick={() => closeAndVisit('/')}
-                                    className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-medium transition-fast hover:bg-accent"
-                                >
-                                    <Folder aria-hidden="true" className="size-4 text-muted-foreground" />
-                                    Scan another folder
-                                </button>
-                                <Separator className="my-4" />
+                                <Separator />
+                                <nav aria-label="Library actions" className="flex flex-col gap-1">
+                                    <Button
+                                        variant="ghost"
+                                        onClick={() => setSheetOpen(false)}
+                                        render={<Link href="/libraries/new" />}
+                                        className="h-11 w-full justify-start gap-2 px-2"
+                                    >
+                                        <FolderPlus aria-hidden="true" data-icon="inline-start" />
+                                        Add library
+                                    </Button>
+                                    <Button
+                                        variant="ghost"
+                                        onClick={() => setSheetOpen(false)}
+                                        render={<Link href="/" />}
+                                        className="h-11 w-full justify-start gap-2 px-2"
+                                    >
+                                        <Folder aria-hidden="true" data-icon="inline-start" />
+                                        All libraries
+                                    </Button>
+                                </nav>
                                 {id && (
-                                    <ScanAgainButton
-                                        libraryId={id}
-                                        scan={scan}
-                                        fullWidth
-                                        onDone={() => setSheetOpen(false)}
-                                    />
+                                    <>
+                                        <Separator />
+                                        <ScanAgainButton
+                                            libraryId={id}
+                                            scan={scan}
+                                            fullWidth
+                                            onDone={() => setSheetOpen(false)}
+                                        />
+                                    </>
                                 )}
                                 {authEnabled && (
                                     <>
-                                        <Separator className="my-4" />
-                                        <button
-                                            type="button"
-                                            onClick={() => closeAndVisit('/logout')}
-                                            className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-medium transition-fast hover:bg-accent"
-                                        >
-                                            <Lock aria-hidden="true" className="size-4 text-muted-foreground" />
-                                            Lock
-                                        </button>
+                                        <Separator />
+                                        <div className="flex flex-col gap-1.5">
+                                            <Button
+                                                variant="ghost"
+                                                onClick={() => setSheetOpen(false)}
+                                                render={<Link href="/logout" />}
+                                                className="h-11 w-full justify-start gap-2 px-2"
+                                            >
+                                                <Lock aria-hidden="true" data-icon="inline-start" />
+                                                Lock
+                                            </Button>
+                                            <p className="px-2 text-xs leading-relaxed text-muted-foreground">
+                                                Ends this session. You will need the access key again.
+                                            </p>
+                                        </div>
                                     </>
                                 )}
                             </div>
@@ -270,12 +329,12 @@ export function LibraryBar({
                     </Sheet>
                 </div>
             </div>
-            <div className="border-b border-border">
+            <div className="border-b">
                 <div
                     className={cn(
                         'mx-auto flex h-11 w-full items-center gap-4',
                         containerPadding,
-                        containerClasses[maxWidth],
+                        containerClasses.library,
                     )}
                 >
                     <nav
@@ -290,21 +349,30 @@ export function LibraryBar({
                                     href={tab.href}
                                     aria-current={active ? 'page' : undefined}
                                     className={cn(
-                                        'relative inline-flex h-11 shrink-0 items-center whitespace-nowrap text-[14px] transition-fast',
+                                        'relative inline-flex h-11 shrink-0 items-center gap-1.5 rounded-none text-sm font-medium whitespace-nowrap transition-colors',
                                         active
-                                            ? 'font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary'
+                                            ? 'text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary'
                                             : 'text-muted-foreground hover:text-foreground',
                                     )}
                                 >
                                     <span>{tab.label}</span>
                                     {typeof tab.count === 'number' && (
-                                        <span className="ml-1 text-muted-foreground tnum">({tab.count})</span>
+                                        <Badge
+                                            variant="secondary"
+                                            className="min-w-6 justify-center px-1.5 tabular-nums"
+                                        >
+                                            {tab.count}
+                                        </Badge>
                                     )}
                                 </Link>
                             );
                         })}
                     </nav>
-                    {id && <ScanAgainButton libraryId={id} scan={scan} className="hidden shrink-0 lg:inline-flex" />}
+                    {id && (
+                        <div className="hidden w-32 shrink-0 lg:block">
+                            <ScanAgainButton libraryId={id} scan={scan} className="w-full" />
+                        </div>
+                    )}
                 </div>
             </div>
         </header>

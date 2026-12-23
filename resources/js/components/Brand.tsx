@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { cn } from '@/lib/utils';
+import { cn, wordmarkClass } from '@/lib/utils';
 
 export function BrandMark({ className }: { className?: string }) {
     return (
@@ -23,7 +23,7 @@ export function BrandLockup({ className }: { className?: string }) {
     return (
         <div className={cn('inline-flex items-center gap-2', className)}>
             <BrandMark />
-            <span className="wordmark text-foreground">Wave Twin</span>
+            <span className={cn(wordmarkClass, 'text-foreground')}>Wave Twin</span>
         </div>
     );
 }
@@ -42,13 +42,15 @@ export function BrandLink({
             href="/"
             aria-label="Wave Twin home"
             className={cn(
-                'inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-lg transition-fast hover:opacity-80',
+                'inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-lg transition-colors hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none',
                 className,
             )}
         >
             <BrandMark />
             {showWordmark && (
-                <span className={cn('wordmark text-foreground', wordmarkClassName ?? 'max-lg:hidden')}>Wave Twin</span>
+                <span className={cn(wordmarkClass, 'text-foreground', wordmarkClassName ?? 'max-lg:hidden')}>
+                    Wave Twin
+                </span>
             )}
         </Link>
     );

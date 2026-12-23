@@ -1,16 +1,20 @@
-import * as CollapsiblePrimitive from '@ui-sdk/react/collapsible';
 import * as React from 'react';
+import {
+    CollapsiblePanel as CollapsiblePanelPrimitive,
+    Collapsible as CollapsiblePrimitive,
+    CollapsibleTrigger as CollapsibleTriggerPrimitive,
+} from '@ui-sdk/react/collapsible';
 
-function Collapsible({ ...props }: React.ComponentProps<typeof CollapsiblePrimitive.Collapsible>) {
-    return <CollapsiblePrimitive.Collapsible {...props} />;
+function Collapsible({ ...props }: React.ComponentProps<typeof CollapsiblePrimitive>) {
+    return <CollapsiblePrimitive {...props} />;
 }
 
-function CollapsibleTrigger({ ...props }: React.ComponentProps<typeof CollapsiblePrimitive.CollapsibleTrigger>) {
-    return <CollapsiblePrimitive.CollapsibleTrigger {...props} />;
+function CollapsibleTrigger({ ...props }: React.ComponentProps<typeof CollapsibleTriggerPrimitive>) {
+    return <CollapsibleTriggerPrimitive {...props} />;
 }
 
-function CollapsibleContent({ ...props }: React.ComponentProps<typeof CollapsiblePrimitive.CollapsiblePanel>) {
-    return <CollapsiblePrimitive.CollapsiblePanel {...props} />;
+function CollapsibleContent({ ...props }: React.ComponentProps<typeof CollapsiblePanelPrimitive>) {
+    return <CollapsiblePanelPrimitive {...props} />;
 }
 
 export { Collapsible, CollapsibleTrigger, CollapsibleContent };

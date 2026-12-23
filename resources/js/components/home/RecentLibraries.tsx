@@ -1,10 +1,12 @@
 import { Link, router } from '@inertiajs/react';
-import { ChevronRight, Loader2, MoreHorizontal } from 'lucide-react';
+import { ChevronRight, CircleAlert, FolderOpen, MoreHorizontal, Plus, X } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { ErrorAlert, Panel } from '@/components/Panels';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import {
     Dialog,
+    DialogClose,
     DialogContent,
     DialogDescription,
     DialogFooter,
@@ -14,9 +16,13 @@ import {
 import {
     DropdownMenu,
     DropdownMenuContent,
+    DropdownMenuGroup,
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { Spinner } from '@/components/ui/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { countLabel, formatBytes, formatScanned, truncateMiddle } from '@/lib/format';
 import type { LibrarySummary } from '@/lib/types';
 
@@ -63,15 +69,29 @@ export function RecentLibraries({ libraries }: { libraries: LibrarySummary[] }) 
 
     if (libraries.length === 0) {
         return (
-            <Panel className="text-[14px] text-muted-foreground" padded>
-                No libraries yet. Scan a folder to get started.
-            </Panel>
+            <Empty className="border border-dashed">
+                <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                        <FolderOpen />
+                    </EmptyMedia>
+                    <EmptyTitle className="text-base">No libraries yet</EmptyTitle>
+                    <EmptyDescription>
+                        Add a music folder as a library to start finding duplicate copies.
+                    </EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent>
+                    <Button render={<Link href="/libraries/new" />} className="h-11">
+                        <Plus aria-hidden="true" data-icon="inline-start" />
+                        Add library
+                    </Button>
+                </EmptyContent>
+            </Empty>
         );
     }
 
     return (
         <>
-            <ul className="space-y-3">
+            <ul className="flex flex-col gap-3">
                 {libraries.map((library) => {
                     const scanned = formatScanned(library.lastScanAt);
                     const stats = `${countLabel(library.trackCount ?? 0, 'file')} · ${countLabel(library.groupCount ?? 0, 'group')} · ${formatBytes(library.reclaimableBytes ?? 0)} reclaimable`;
@@ -79,27 +99,27 @@ export function RecentLibraries({ libraries }: { libraries: LibrarySummary[] }) 
 
                     return (
                         <li key={library.id}>
-                            <div className="relative rounded-xl border border-border bg-card transition-fast hover:bg-accent/40 focus-within:bg-accent/40">
+                            <Card className="relative gap-0 py-0 transition-colors hover:bg-muted/40 focus-within:ring-2 focus-within:ring-ring">
                                 <Link
                                     href={`/libraries/${library.id}`}
                                     aria-label={`Open ${library.name}`}
-                                    className="block rounded-xl p-4 pr-14 sm:p-5 sm:pr-20"
+                                    className="block p-4 pr-14 outline-none sm:p-5 sm:pr-20"
                                 >
                                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                                         <div className="min-w-0">
-                                            <h3 className="break-words text-[16px] font-semibold leading-snug">
+                                            <h3 className="text-base leading-snug font-semibold break-words">
                                                 {library.name}
                                             </h3>
                                             <p
-                                                className="mt-0.5 truncate font-mono text-[13px] text-muted-foreground"
+                                                className="mt-0.5 truncate font-mono text-xs text-muted-foreground"
                                                 title={root}
                                             >
                                                 {truncateMiddle(root, 46)}
                                             </p>
-                                            <p className="mt-1 text-[13px] leading-[1.45] text-muted-foreground tnum">
+                                            <p className="mt-1 text-xs leading-relaxed text-muted-foreground tabular-nums">
                                                 {stats}
                                             </p>
-                                            <p className="mt-0.5 text-[13px] leading-[1.45] text-muted-foreground">
+                                            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                                                 {scanned.title ? (
                                                     <time
                                                         dateTime={library.lastScanAt ?? undefined}
@@ -112,44 +132,50 @@ export function RecentLibraries({ libraries }: { libraries: LibrarySummary[] }) 
                                                 )}
                                             </p>
                                         </div>
-                                        <span className="inline-flex shrink-0 items-center gap-0.5 self-start text-[13px] font-medium text-primary sm:self-center">
+                                        <span className="inline-flex shrink-0 items-center gap-0.5 self-start text-xs font-medium text-primary sm:self-center">
                                             Open
                                             <ChevronRight aria-hidden="true" className="size-4" />
                                         </span>
                                     </div>
                                 </Link>
-                                <div className="absolute top-2 right-2 z-10">
+                                <div className="absolute top-2 right-2">
                                     <DropdownMenu>
-                                        <DropdownMenuTrigger
-                                            render={
-                                                <Button
-                                                    type="button"
-                                                    variant="ghost"
-                                                    size="icon"
-                                                    aria-label={`More options for ${library.name}`}
-                                                    title={`More options for ${library.name}`}
-                                                />
-                                            }
-                                        >
-                                            <MoreHorizontal aria-hidden="true" className="size-5" />
-                                        </DropdownMenuTrigger>
-                                        <DropdownMenuContent
-                                            align="end"
-                                            className="rounded-xl border-border p-1.5 shadow-lg"
-                                        >
-                                            <DropdownMenuItem
-                                                onSelect={() => {
-                                                    setForgetError(null);
-                                                    setForgetTarget(library);
-                                                }}
-                                                className="min-h-11 rounded-lg px-2.5"
+                                        <Tooltip>
+                                            <TooltipTrigger
+                                                render={
+                                                    <DropdownMenuTrigger
+                                                        render={
+                                                            <Button
+                                                                type="button"
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                aria-label={`More options for ${library.name}`}
+                                                                className="size-11"
+                                                            />
+                                                        }
+                                                    />
+                                                }
                                             >
-                                                Forget
-                                            </DropdownMenuItem>
+                                                <MoreHorizontal aria-hidden="true" />
+                                            </TooltipTrigger>
+                                            <TooltipContent>More options for {library.name}</TooltipContent>
+                                        </Tooltip>
+                                        <DropdownMenuContent align="end">
+                                            <DropdownMenuGroup>
+                                                <DropdownMenuItem
+                                                    onSelect={() => {
+                                                        setForgetError(null);
+                                                        setForgetTarget(library);
+                                                    }}
+                                                    className="min-h-11 px-2.5"
+                                                >
+                                                    Forget
+                                                </DropdownMenuItem>
+                                            </DropdownMenuGroup>
                                         </DropdownMenuContent>
                                     </DropdownMenu>
                                 </div>
-                            </div>
+                            </Card>
                         </li>
                     );
                 })}
@@ -163,15 +189,20 @@ export function RecentLibraries({ libraries }: { libraries: LibrarySummary[] }) 
                     }
                 }}
             >
-                <DialogContent className="max-w-md">
-                    <DialogHeader>
+                <DialogContent className="max-w-md" showCloseButton={false}>
+                    <DialogHeader className="pr-10">
                         <DialogTitle>Forget this library?</DialogTitle>
                         <DialogDescription className="leading-relaxed">
                             This removes {forgetTarget?.name ?? 'this library'} from the list on this page. Your files
-                            and anything in quarantine stay where they are. You can scan the folder again at any time.
+                            and anything in quarantine stay where they are. You can add the folder again at any time.
                         </DialogDescription>
                     </DialogHeader>
-                    {forgetError && <ErrorAlert className="rounded-lg">{forgetError}</ErrorAlert>}
+                    {forgetError && (
+                        <Alert variant="destructive">
+                            <CircleAlert aria-hidden="true" />
+                            <AlertDescription>{forgetError}</AlertDescription>
+                        </Alert>
+                    )}
                     <DialogFooter>
                         <Button
                             type="button"
@@ -179,14 +210,41 @@ export function RecentLibraries({ libraries }: { libraries: LibrarySummary[] }) 
                             disabled={forgetPending}
                             aria-busy={forgetPending || undefined}
                             onClick={confirmForget}
+                            className="h-11"
                         >
-                            {forgetPending && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+                            {forgetPending && <Spinner aria-hidden="true" data-icon="inline-start" />}
                             {forgetPending ? 'Forgetting...' : 'Forget library'}
                         </Button>
-                        <Button type="button" variant="ghost" disabled={forgetPending} onClick={closeDialog}>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            disabled={forgetPending}
+                            onClick={closeDialog}
+                            className="h-11"
+                        >
                             Cancel
                         </Button>
                     </DialogFooter>
+                    <Tooltip>
+                        <TooltipTrigger
+                            render={
+                                <DialogClose
+                                    render={
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="icon"
+                                            aria-label="Close dialog"
+                                            className="absolute top-2 right-2 size-11"
+                                        />
+                                    }
+                                />
+                            }
+                        >
+                            <X aria-hidden="true" />
+                        </TooltipTrigger>
+                        <TooltipContent>Close dialog</TooltipContent>
+                    </Tooltip>
                 </DialogContent>
             </Dialog>
         </>

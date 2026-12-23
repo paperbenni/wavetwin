@@ -1,14 +1,12 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
-export type ContainerWidth = 'home' | 'library' | 'group' | 'review' | 'narrow';
+export type ContainerWidth = 'home' | 'library' | 'review';
 
 export const containerClasses: Record<ContainerWidth, string> = {
     home: 'max-w-5xl',
-    library: 'max-w-5xl',
-    group: 'max-w-6xl',
-    review: 'max-w-5xl',
-    narrow: 'max-w-3xl',
+    library: 'max-w-6xl',
+    review: 'max-w-6xl',
 };
 
 export const containerPadding = 'px-4 sm:px-6 lg:px-8';
@@ -17,7 +15,7 @@ export function SkipLink() {
     return (
         <a
             href="#main"
-            className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:inline-flex focus:h-11 focus:items-center focus:rounded-lg focus:bg-primary focus:px-4 focus:text-sm focus:font-medium focus:text-primary-foreground"
+            className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:inline-flex focus:h-11 focus:items-center focus:rounded-lg focus:bg-primary focus:px-4 focus:text-sm focus:font-medium focus:text-primary-foreground"
         >
             Skip to content
         </a>
@@ -72,7 +70,7 @@ export function PageShell({
                 ref={mainRef}
                 tabIndex={-1}
                 className={cn(
-                    'focus-target mx-auto w-full pb-16 pt-6 sm:pt-8',
+                    'mx-auto w-full pt-6 pb-16 outline-none sm:pt-8',
                     containerPadding,
                     containerClasses[maxWidth],
                     mainClassName,

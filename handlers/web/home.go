@@ -29,9 +29,14 @@ func (f *pathForm) Rules() validation.Rules {
 	)
 }
 
-// Home renders the folder browser and recent libraries.
+// Home renders the list of libraries.
 func Home(r *fw.Request) *fw.Response {
-	return inertia.Render("Home", inertia.Props{
+	return inertia.Render("Home", inertia.Props{})
+}
+
+// AddLibrary renders the folder browser for adding a library.
+func AddLibrary(r *fw.Request) *fw.Response {
+	return inertia.Render("Library/Add", inertia.Props{
 		"browse": browseState(r.URL.Query().Get("browse")),
 	})
 }

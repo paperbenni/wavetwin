@@ -1,9 +1,13 @@
 import { Link, usePage } from '@inertiajs/react';
+import { CircleAlert, FileQuestion } from 'lucide-react';
 import { BrandLockup } from '@/components/Brand';
-import { ErrorAlert, MessagePanel, Panel } from '@/components/Panels';
 import { PageShell } from '@/components/shell/PageShell';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import type { ErrorProps } from '@/lib/types';
+import { pageTitleClass } from '@/lib/utils';
 
 export default function ErrorPage() {
     const page = usePage<ErrorProps>();
@@ -33,35 +37,60 @@ export default function ErrorPage() {
     const isNotFound = status === 404;
 
     return (
-        <PageShell maxWidth="narrow" mainClassName="flex min-h-dvh items-center justify-center">
-            <div className="w-full space-y-6">
+        <PageShell maxWidth="home" mainClassName="flex min-h-dvh items-center justify-center">
+            <div className="flex w-full flex-col gap-6">
                 <div className="flex justify-center">
                     <BrandLockup />
                 </div>
                 {isNotFound ? (
-                    <MessagePanel
-                        title="Page not found"
-                        body="This page does not exist, or the link is incomplete."
-                        actions={
-                            <Link href="/" className={buttonVariants()}>
-                                Go to Home
-                            </Link>
-                        }
-                    />
+                    <Card className="mx-auto max-w-xl">
+                        <CardContent>
+                            <Empty className="p-0">
+                                <EmptyHeader>
+                                    <EmptyMedia variant="icon">
+                                        <FileQuestion />
+                                    </EmptyMedia>
+                                    <h1 tabIndex={-1} className={pageTitleClass}>
+                                        Page not found
+                                    </h1>
+                                    <EmptyDescription>
+                                        This page does not exist, or the link is incomplete.
+                                    </EmptyDescription>
+                                </EmptyHeader>
+                                <EmptyContent>
+                                    <Button render={<Link href="/" />} className="h-11">
+                                        Go to Home
+                                    </Button>
+                                </EmptyContent>
+                            </Empty>
+                        </CardContent>
+                    </Card>
                 ) : (
-                    <Panel className="gap-4">
-                        <h1 tabIndex={-1} className="page-title focus-target">
-                            Could not load this page.
-                        </h1>
-                        <ErrorAlert className="rounded-xl">
-                            {message || 'Something went wrong while loading this page.'}
-                        </ErrorAlert>
-                        <div>
-                            <Button type="button" variant="outline" onClick={() => window.location.reload()}>
+                    <Card className="mx-auto max-w-xl">
+                        <CardHeader>
+                            <h1 tabIndex={-1} className={pageTitleClass}>
+                                Could not load this page.
+                            </h1>
+                        </CardHeader>
+                        <CardContent>
+                            <Alert variant="destructive">
+                                <CircleAlert aria-hidden="true" />
+                                <AlertDescription>
+                                    {message || 'Something went wrong while loading this page.'}
+                                </AlertDescription>
+                            </Alert>
+                        </CardContent>
+                        <CardFooter>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => window.location.reload()}
+                                className="h-11"
+                            >
                                 Try again
                             </Button>
-                        </div>
-                    </Panel>
+                        </CardFooter>
+                    </Card>
                 )}
             </div>
         </PageShell>

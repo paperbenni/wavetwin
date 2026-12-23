@@ -36,23 +36,37 @@ func TestHomeBrowseOpenScanAndForget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	home := client.Get("/?browse=" + url.QueryEscape(browseRoot))
+	home := client.Get("/")
 	home.AssertOK().AssertInertia("Home")
-	home.AssertProp("browse.path", resolvedBrowse)
-	home.AssertProp("browse.displayPath", resolvedBrowse)
-	home.AssertProp("browse.parent", filepath.Dir(resolvedBrowse))
-	home.AssertProp("browse.error", nil)
-	home.AssertPropCount("browse.directories", 2)
-	home.AssertProp("browse.directories.0.name", "Alpha")
-	home.AssertProp("browse.directories.1.name", "beta")
-	home.AssertProp("browse.directories.0.path", filepath.Join(resolvedBrowse, "Alpha"))
-	if got := home.Prop[string]("browse.home"); got == "" {
+	home.AssertPropCount("libraries", 0)
+	if strings.Contains(home.Body, "\"browse\"") {
+		t.Fatal("Home must not expose a folder browser")
+	}
+
+	addPage := client.Get("/libraries/new?browse=" + url.QueryEscape(browseRoot))
+	addPage.AssertOK().AssertInertia("Library/Add")
+	addPage.AssertProp("browse.path", resolvedBrowse)
+	addPage.AssertProp("browse.displayPath", resolvedBrowse)
+	addPage.AssertProp("browse.parent", filepath.Dir(resolvedBrowse))
+	addPage.AssertProp("browse.error", nil)
+	addPage.AssertPropCount("browse.directories", 2)
+	addPage.AssertProp("browse.directories.0.name", "Alpha")
+	addPage.AssertProp("browse.directories.1.name", "beta")
+	addPage.AssertProp("browse.directories.0.path", filepath.Join(resolvedBrowse, "Alpha"))
+	if got := addPage.Prop[string]("browse.home"); got == "" {
 		t.Fatal("browse.home is empty")
 	}
 
+	defaultAdd := client.Get("/libraries/new")
+	defaultAdd.AssertOK().AssertInertia("Library/Add")
+	defaultAdd.AssertProp("browse.error", nil)
+	if got := defaultAdd.Prop[string]("browse.path"); got == "" {
+		t.Fatal("default browse.path is empty")
+	}
+
 	missingBrowse := filepath.Join(browseRoot, "missing")
-	fallback := client.Get("/?browse=" + url.QueryEscape(missingBrowse))
-	fallback.AssertOK().AssertInertia("Home")
+	fallback := client.Get("/libraries/new?browse=" + url.QueryEscape(missingBrowse))
+	fallback.AssertOK().AssertInertia("Library/Add")
 	if message := fallback.Prop[string]("browse.error"); !strings.Contains(message, "does not exist") {
 		t.Fatalf("browse.error = %q", message)
 	}
@@ -60,10 +74,16 @@ func TestHomeBrowseOpenScanAndForget(t *testing.T) {
 		t.Fatalf("browse fallback path = %q", fallbackPath)
 	}
 
-	invalidOpen := client.From("/").Post("/libraries", url.Values{"path": {missingBrowse}})
-	invalidOpen.AssertRedirect("/").AssertOK().AssertInertia("Home")
+	invalidOpen := client.From("/libraries/new").Post("/libraries", url.Values{"path": {missingBrowse}})
+	invalidOpen.AssertRedirect("/libraries/new").AssertOK().AssertInertia("Library/Add")
 	if message := invalidOpen.Prop[string]("errors.path"); message == "" {
 		t.Fatal("expected validation error on path")
+	}
+
+	emptyPath := client.From("/libraries/new").Post("/libraries", url.Values{"path": {""}})
+	emptyPath.AssertRedirect("/libraries/new").AssertOK().AssertInertia("Library/Add")
+	if message := emptyPath.Prop[string]("errors.path"); message == "" {
+		t.Fatal("expected required validation error on path")
 	}
 
 	root := duplicateFixture(t)
