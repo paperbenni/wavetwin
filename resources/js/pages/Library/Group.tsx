@@ -1,7 +1,6 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import { ChevronLeft, Flag, FlagOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { ComparisonPlayer } from '@/components/group/ComparisonPlayer';
 import { ComparisonTable } from '@/components/group/ComparisonTable';
 import { QualityBreakdown } from '@/components/group/QualityBreakdown';
 import { LibraryOpenError } from '@/components/LibraryOpenError';
@@ -229,10 +228,9 @@ export default function LibraryGroup() {
                         scanning={scanning}
                         pending={reviewPending || fpPending}
                         onReview={openReview}
+                        audio={audio}
                         serverError={serverError}
                     />
-
-                    <ComparisonPlayer audio={audio} />
 
                     <QualityBreakdown copies={copies} />
 

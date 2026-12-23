@@ -1,11 +1,14 @@
 import { Check, CircleAlert, Info, Pause, Play } from 'lucide-react';
+import { ComparisonPlaybackBar } from '@/components/group/ComparisonPlayer';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Separator } from '@/components/ui/separator';
 import { Spinner } from '@/components/ui/spinner';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import type { ComparisonAudioController } from '@/hooks/use-comparison-audio';
 import { formatBitrate, formatBytes, formatDuration, formatSampleRate, formatScore, pluralize } from '@/lib/format';
 import { copyPath } from '@/lib/group';
 import type { GroupCopy } from '@/lib/types';
@@ -23,6 +26,7 @@ interface ComparisonTableProps {
     scanning: boolean;
     pending: boolean;
     onReview: () => void;
+    audio: ComparisonAudioController;
     serverError?: string | null;
 }
 
@@ -59,6 +63,7 @@ export function ComparisonTable({
     scanning,
     pending,
     onReview,
+    audio,
     serverError,
 }: ComparisonTableProps) {
     const selectedIndex = Math.max(
@@ -109,14 +114,13 @@ export function ComparisonTable({
     };
 
     return (
-        <Card>
-            <CardHeader>
-                <CardTitle>Compare copies</CardTitle>
-                <CardDescription>
-                    Choose the copy to keep. Properties line up across copies so you can compare them at a glance.
-                </CardDescription>
-            </CardHeader>
+        <Card aria-labelledby="comparison-heading">
+            <h2 id="comparison-heading" className="sr-only">
+                Compare copies
+            </h2>
             <CardContent className="flex flex-col gap-4">
+                <ComparisonPlaybackBar audio={audio} />
+                <Separator />
                 <RadioGroup
                     value={String(selectedId)}
                     onValueChange={(value) => {
