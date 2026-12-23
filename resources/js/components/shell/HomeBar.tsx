@@ -16,7 +16,7 @@ export function LockLink({ className }: { className?: string }) {
             href="/logout"
             aria-label="Lock"
             title="Lock"
-            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'px-0 sm:px-3', className)}
+            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'w-11 px-0 sm:w-auto sm:px-3', className)}
         >
             <Lock aria-hidden="true" className="size-4" />
             <span className="hidden sm:inline">Lock</span>

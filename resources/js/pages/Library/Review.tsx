@@ -309,7 +309,7 @@ export default function LibraryReview() {
                 </header>
 
                 <div className="grid gap-4 sm:gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
-                    <div className="space-y-4 sm:space-y-6 lg:col-start-1 lg:row-start-1">
+                    <div className="min-w-0 space-y-4 sm:space-y-6 lg:col-start-1 lg:row-start-1">
                         <Panel>
                             <h2 className="text-[13px] font-medium text-muted-foreground">Keeping</h2>
                             <ul className="space-y-4">
@@ -374,7 +374,7 @@ export default function LibraryReview() {
                         </Panel>
                     </div>
 
-                    <aside className="lg:sticky lg:top-24 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-start">
+                    <aside className="min-w-0 lg:sticky lg:top-24 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-start">
                         <Panel className="gap-4">
                             <h2 className="text-[16px] font-semibold">Confirm</h2>
                             <p className="text-[20px] font-semibold leading-tight tnum">
@@ -480,7 +480,7 @@ export default function LibraryReview() {
                     </aside>
 
                     {bulk && skipped.length > 0 && (
-                        <div className="lg:col-start-1 lg:row-start-2">
+                        <div className="min-w-0 lg:col-start-1 lg:row-start-2">
                             <Disclosure title={`Skipped groups (${skipped.length})`}>
                                 <ul className="space-y-1.5 text-muted-foreground">
                                     {skipped.map((item, index) => (

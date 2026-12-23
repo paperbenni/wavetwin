@@ -8,12 +8,39 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import type { LoginProps } from '@/lib/types';
 
+const WRONG_KEY_MESSAGE = 'That key is not correct. Check the terminal output and try again.';
+
+function stripKeyFromNext(raw: string): { next: string; hadKey: boolean } {
+    if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) {
+        return { next: '/', hadKey: false };
+    }
+
+    const queryIndex = raw.indexOf('?');
+    if (queryIndex === -1) {
+        return { next: raw, hadKey: false };
+    }
+
+    const pathPart = raw.slice(0, queryIndex) || '/';
+    const [query, hash = ''] = raw.slice(queryIndex + 1).split('#');
+    const params = new URLSearchParams(query);
+    if (!params.has('key')) {
+        return { next: raw, hadKey: false };
+    }
+
+    params.delete('key');
+    const remaining = params.toString();
+    return {
+        next: `${pathPart}${remaining ? `?${remaining}` : ''}${hash ? `#${hash}` : ''}`,
+        hadKey: true,
+    };
+}
+
 function loginErrorText(error: LoginProps['error']): { expired: boolean; message: string } | null {
     if (!error) {
         return null;
     }
 
-    const wrongMessage = 'That key is not correct. Check the terminal output and try again.';
+    const wrongMessage = WRONG_KEY_MESSAGE;
     const expiredMessage = 'Your session has ended. Enter the access key to continue.';
 
     if (typeof error === 'string') {
@@ -52,8 +79,10 @@ function loginErrorText(error: LoginProps['error']): { expired: boolean; message
 export default function Login() {
     const page = usePage<LoginProps>();
     const props = page.props;
-    const next = typeof props.next === 'string' && props.next ? props.next : '/';
-    const errorInfo = loginErrorText(props.error ?? null);
+    const rawNext = typeof props.next === 'string' && props.next ? props.next : '/';
+    const { next, hadKey } = stripKeyFromNext(rawNext);
+    const errorInfo =
+        loginErrorText(props.error ?? null) ?? (hadKey ? { expired: false, message: WRONG_KEY_MESSAGE } : null);
 
     const [keyValue, setKeyValue] = useState('');
     const [showKey, setShowKey] = useState(false);

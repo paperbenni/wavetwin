@@ -105,7 +105,8 @@ export default function LibraryIndex() {
     const audioFiles = overview.audioFiles ?? 0;
     const groupCount = overview.groupCount ?? groups.length;
     const reclaimableBytes = overview.reclaimableBytes ?? 0;
-    const hasPriorResults = audioFiles > 0 || groupCount > 0 || groups.length > 0;
+    const hasCompletedScan = Boolean(library?.lastScanAt);
+    const hasPriorResults = hasCompletedScan && (audioFiles > 0 || groupCount > 0 || groups.length > 0);
     const scanned = formatScanned(library?.lastScanAt);
 
     const counts = tabCountsFrom(props as Record<string, unknown>, {
