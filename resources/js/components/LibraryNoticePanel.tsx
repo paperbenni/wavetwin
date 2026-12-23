@@ -2,7 +2,7 @@ import { Link, router } from '@inertiajs/react';
 import { Check, CheckCircle2, CircleAlert, Loader2, Undo2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button, buttonVariants } from '@/components/ui/button';
-import { countLabel, ensureNotMovedNotice, formatBytes } from '@/lib/format';
+import { countLabel, ensureNotMovedNotice, formatBytes, restoreConflictDetails } from '@/lib/format';
 import type { LibraryNotice } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -162,10 +162,15 @@ export function LibraryNoticePanel({ libraryId, notice, signature, onDismiss }: 
         );
     }
 
-    const conflicts = notice.conflicts ?? [];
+    const { existingPaths, messages: conflictMessages } = restoreConflictDetails(
+        notice.existingPaths,
+        notice.conflicts,
+    );
     const body =
         notice.status === 'conflict'
-            ? 'No files were moved. These paths already exist:'
+            ? existingPaths.length === 0 && conflictMessages.length === 0 && notice.message
+                ? ensureNotMovedNotice(notice.message, 'No files were moved.')
+                : 'No files were moved.'
             : ensureNotMovedNotice(notice.message, 'The files could not be restored');
 
     return (
@@ -179,12 +184,26 @@ export function LibraryNoticePanel({ libraryId, notice, signature, onDismiss }: 
                     Could not restore these files
                 </h2>
                 <p className="text-[14px] leading-[1.5] text-foreground">{body}</p>
-                {conflicts.length > 0 && (
-                    <ul className="mt-1 space-y-1 font-mono text-[12px] leading-[1.5] text-destructive wrap-anywhere">
-                        {conflicts.map((path, index) => (
-                            <li key={`${path}-${index}`}>{path}</li>
-                        ))}
-                    </ul>
+                {existingPaths.length > 0 && (
+                    <>
+                        <p className="mt-2 font-medium text-foreground">These paths already exist:</p>
+                        <ul className="mt-1 space-y-1 font-mono text-[12px] leading-[1.5] text-destructive wrap-anywhere">
+                            {existingPaths.map((path, index) => (
+                                <li key={`${path}-${index}`}>{path}</li>
+                            ))}
+                        </ul>
+                        <p className="mt-2 text-muted-foreground">Move or rename those files, then try again.</p>
+                    </>
+                )}
+                {conflictMessages.length > 0 && (
+                    <>
+                        <p className="mt-2 font-medium text-foreground">Conflicts:</p>
+                        <ul className="mt-1 space-y-1 text-[12px] leading-[1.5] text-destructive wrap-anywhere">
+                            {conflictMessages.map((message, index) => (
+                                <li key={`${message}-${index}`}>{message}</li>
+                            ))}
+                        </ul>
+                    </>
                 )}
                 <div className="flex flex-wrap items-center gap-2 pt-2">
                     <Link

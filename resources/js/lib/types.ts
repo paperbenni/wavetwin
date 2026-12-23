@@ -117,6 +117,7 @@ export type RestoredNotice = {
     totalBytes?: number;
     message?: string;
     conflicts?: string[];
+    existingPaths?: string[];
 };
 
 export type FalsePositiveNotice = {
@@ -132,6 +133,7 @@ export type RestoreResult = {
     totalBytes?: number;
     message?: string;
     conflicts?: string[];
+    existingPaths?: string[];
     code?: string;
 };
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ensureNotMovedNotice } from './format';
+import { ensureNotMovedNotice, restoreConflictDetails } from './format';
 import { keeperValidity, normalizePairs } from './group';
 import type { GroupCopy, GroupDetail } from './types';
 
@@ -46,4 +46,41 @@ void test('not-moved notice copy is not duplicated', () => {
         'Cannot restore this batch. Nothing was moved.',
     );
     assert.equal(ensureNotMovedNotice('Cannot restore this batch.'), 'Cannot restore this batch. No files were moved.');
+});
+
+void test('closed review notices never claim files were not moved', () => {
+    const alreadyClosed = 'This review was already completed or cancelled. Nothing more will move from this page.';
+    assert.equal(ensureNotMovedNotice(alreadyClosed), alreadyClosed);
+    assert.equal(ensureNotMovedNotice(alreadyClosed).includes('No files were moved.'), false);
+
+    const expired = 'This review expired before it was confirmed. Nothing was moved.';
+    assert.equal(ensureNotMovedNotice(expired), expired);
+    assert.equal(ensureNotMovedNotice(expired).includes('No files were moved.'), false);
+
+    const missing = 'This review could no longer be found. Nothing was moved.';
+    assert.equal(ensureNotMovedNotice(missing), missing);
+    assert.equal(ensureNotMovedNotice(missing).includes('No files were moved.'), false);
+
+    assert.equal(
+        ensureNotMovedNotice('The confirmation text did not match.'),
+        'The confirmation text did not match. No files were moved.',
+    );
+});
+
+void test('restore conflicts separate existing paths from other details', () => {
+    const existing = ['/music/copy.wav'];
+    const missing = 'Quarantined file is missing: /music/.wavetwin/trash/batch/gone.wav';
+    const split = restoreConflictDetails(existing, [...existing, missing]);
+    assert.deepEqual(split.existingPaths, existing);
+    assert.deepEqual(split.messages, [missing]);
+
+    const otherOnly = restoreConflictDetails(
+        [],
+        [missing, 'Quarantined file changed size: /music/.wavetwin/trash/batch/changed.wav'],
+    );
+    assert.deepEqual(otherOnly.existingPaths, []);
+    assert.deepEqual(otherOnly.messages, [
+        missing,
+        'Quarantined file changed size: /music/.wavetwin/trash/batch/changed.wav',
+    ]);
 });

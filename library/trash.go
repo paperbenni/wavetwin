@@ -870,6 +870,10 @@ func (st *restoreState) closeFDs() {
 // RestoreBatchFiles restores every entry of a batch or none of them without
 // overwriting. It writes a durable pending_restore journal before moving.
 func RestoreBatchFiles(root string, batch TrashBatch, commit func() error, extraConflicts []string, expectedRoot *RootIdentity, verifyCommit func() (bool, error)) error {
+	return restoreBatchFiles(root, batch, commit, extraConflicts, nil, expectedRoot, verifyCommit)
+}
+
+func restoreBatchFiles(root string, batch TrashBatch, commit func() error, extraConflicts []string, extraExistingPaths []string, expectedRoot *RootIdentity, verifyCommit func() (bool, error)) error {
 	if err := ValidateBatchID(batch.BatchID); err != nil {
 		return err
 	}
@@ -912,7 +916,7 @@ func RestoreBatchFiles(root string, batch TrashBatch, commit func() error, extra
 			panic(recovered)
 		}
 	}()
-	innerErr := restoreInner(st, batch, commit, extraConflicts, verifyCommit)
+	innerErr := restoreInner(st, batch, commit, extraConflicts, extraExistingPaths, verifyCommit)
 	if innerErr != nil {
 		if st.committed {
 			st.closeFDs()
@@ -957,7 +961,39 @@ func (st *restoreState) wrapFailure(err error, rollbackErrors []string) error {
 	return &Error{Code: CodeRestore, Message: msg, RollbackErrors: append([]string(nil), rollbackErrors...), Err: err}
 }
 
-func preflightQuarantineFile(batchFD int, batchDir string, parts []string, entry TrashEntry, conflicts *[]string) *FileIdentity {
+type restoreConflictCollector struct {
+	details       []string
+	existingPaths []string
+}
+
+func (c *restoreConflictCollector) addMessage(message string) {
+	c.details = append(c.details, message)
+}
+
+func (c *restoreConflictCollector) addMessages(messages []string) {
+	c.details = append(c.details, messages...)
+}
+
+func (c *restoreConflictCollector) addExistingPath(path string) {
+	c.details = append(c.details, path)
+	c.existingPaths = append(c.existingPaths, path)
+}
+
+func (c *restoreConflictCollector) addExistingPaths(paths []string) {
+	for _, path := range paths {
+		c.addExistingPath(path)
+	}
+}
+
+func (c *restoreConflictCollector) empty() bool {
+	return len(c.details) == 0
+}
+
+func (c *restoreConflictCollector) error(message string) *Error {
+	return restoreConflictDetailsError(message, c.details, c.existingPaths)
+}
+
+func preflightQuarantineFile(batchFD int, batchDir string, parts []string, entry TrashEntry, conflicts *restoreConflictCollector) *FileIdentity {
 	if batchFD < 0 {
 		return nil
 	}
@@ -965,63 +1001,65 @@ func preflightQuarantineFile(batchFD int, batchDir string, parts []string, entry
 	parentFD, err := OpenSubdirFD(batchFD, parts[:len(parts)-1], false, nil, nil)
 	if err != nil {
 		if CodeOf(err) == CodeFileMissing {
-			*conflicts = append(*conflicts, "Quarantined file is missing: "+display)
+			conflicts.addMessage("Quarantined file is missing: " + display)
 		} else {
-			*conflicts = append(*conflicts, fmt.Sprintf("Quarantine path is not a regular folder: %s (%s)", display, err.Error()))
+			conflicts.addMessage(fmt.Sprintf("Quarantine path is not a regular folder: %s (%s)", display, err.Error()))
 		}
 		return nil
 	}
 	defer closeFD(parentFD)
 	info, err := StatChild(parentFD, parts[len(parts)-1])
 	if err != nil {
-		*conflicts = append(*conflicts, fmt.Sprintf("Cannot inspect quarantined file %s: %s", display, err.Error()))
+		conflicts.addMessage(fmt.Sprintf("Cannot inspect quarantined file %s: %s", display, err.Error()))
 		return nil
 	}
 	if info == nil {
-		*conflicts = append(*conflicts, "Quarantined file is missing: "+display)
+		conflicts.addMessage("Quarantined file is missing: " + display)
 		return nil
 	}
 	if info.IsSymlink() {
-		*conflicts = append(*conflicts, "Refusing symlink in quarantine: "+display)
+		conflicts.addMessage("Refusing symlink in quarantine: " + display)
 		return nil
 	}
 	if !info.IsRegular() {
-		*conflicts = append(*conflicts, "Quarantined file is not a regular file: "+display)
+		conflicts.addMessage("Quarantined file is not a regular file: " + display)
 		return nil
 	}
 	if info.Size != entry.Size {
-		*conflicts = append(*conflicts, "Quarantined file changed size: "+display)
+		conflicts.addMessage("Quarantined file changed size: " + display)
 		return nil
 	}
 	identity := FileIdentity{Dev: info.Dev, Ino: info.Ino, Size: info.Size, MtimeNs: info.MtimeNs}
 	return &identity
 }
 
-func preflightRestoreTarget(rootFD int, root string, parts []string, conflicts *[]string) {
+func preflightRestoreTarget(rootFD int, root string, parts []string, conflicts *restoreConflictCollector) {
 	target := filepath.Join(append([]string{root}, parts...)...)
 	parentFD, err := OpenSubdirFD(rootFD, parts[:len(parts)-1], false, nil, nil)
 	if err != nil {
 		if CodeOf(err) == CodeFileMissing {
 			return
 		}
-		*conflicts = append(*conflicts, fmt.Sprintf("Target folder is not safe for %s: %s", target, err.Error()))
+		conflicts.addMessage(fmt.Sprintf("Target folder is not safe for %s: %s", target, err.Error()))
 		return
 	}
 	defer closeFD(parentFD)
 	info, err := StatChild(parentFD, parts[len(parts)-1])
 	if err == nil && info != nil {
-		*conflicts = append(*conflicts, target)
+		conflicts.addExistingPath(target)
 	}
 }
 
-func restoreInner(st *restoreState, batch TrashBatch, commit func() error, extraConflicts []string, verifyCommit func() (bool, error)) error {
-	conflicts := append([]string{}, extraConflicts...)
+func restoreInner(st *restoreState, batch TrashBatch, commit func() error, extraConflicts []string, extraExistingPaths []string, verifyCommit func() (bool, error)) error {
+	conflicts := &restoreConflictCollector{}
+	conflicts.addMessages(extraConflicts)
+	conflicts.addExistingPaths(extraExistingPaths)
 	trashFD, err := OpenSubdirFD(st.rootFD, []string{".wavetwin", "trash"}, false, nil, nil)
 	if err != nil {
 		if CodeOf(err) == CodeFileMissing {
-			conflicts = append(conflicts, fmt.Sprintf("Quarantine folder is missing or unsafe: %s", TrashRootFor(st.root)))
+			conflicts.addMessage(fmt.Sprintf("Quarantine folder is missing or unsafe: %s", TrashRootFor(st.root)))
 		} else {
-			conflicts = append(conflicts, fmt.Sprintf("Quarantine folder is missing or unsafe: %s", err.Error()))
+			conflicts.addMessage(fmt.Sprintf("Quarantine folder is missing or unsafe: %s", err.Error()))
 		}
 	} else {
 		st.trashFD = trashFD
@@ -1031,9 +1069,9 @@ func restoreInner(st *restoreState, batch TrashBatch, commit func() error, extra
 		opened, err := OpenChildDirFD(st.trashFD, batch.BatchID, false)
 		if err != nil {
 			if CodeOf(err) == CodeFileMissing {
-				conflicts = append(conflicts, fmt.Sprintf("Quarantine batch folder is missing or unsafe: %s", st.batchDir))
+				conflicts.addMessage(fmt.Sprintf("Quarantine batch folder is missing or unsafe: %s", st.batchDir))
 			} else {
-				conflicts = append(conflicts, fmt.Sprintf("Quarantine batch folder is missing or unsafe: %s", err.Error()))
+				conflicts.addMessage(fmt.Sprintf("Quarantine batch folder is missing or unsafe: %s", err.Error()))
 			}
 		} else {
 			batchFD = opened
@@ -1045,27 +1083,27 @@ func restoreInner(st *restoreState, batch TrashBatch, commit func() error, extra
 		parts, err := ValidateRelativePath(entry.RelativePath)
 		targetOK := false
 		if err != nil {
-			conflicts = append(conflicts, err.Error())
+			conflicts.addMessage(err.Error())
 			parts = nil
 		} else {
 			target := filepath.Join(append([]string{st.root}, parts...)...)
 			if target != entry.OriginalPath {
-				conflicts = append(conflicts, "Recorded path does not match the library root: "+entry.OriginalPath)
+				conflicts.addMessage("Recorded path does not match the library root: " + entry.OriginalPath)
 			} else {
 				targetOK = true
 			}
 		}
 		var trashIdentity *FileIdentity
 		if parts != nil {
-			trashIdentity = preflightQuarantineFile(batchFD, st.batchDir, parts, entry, &conflicts)
-			preflightRestoreTarget(st.rootFD, st.root, parts, &conflicts)
+			trashIdentity = preflightQuarantineFile(batchFD, st.batchDir, parts, entry, conflicts)
+			preflightRestoreTarget(st.rootFD, st.root, parts, conflicts)
 		}
 		if parts != nil && trashIdentity != nil && targetOK {
 			planned = append(planned, preflightEntry{entry: entry, parts: parts, identity: *trashIdentity})
 		}
 	}
-	if len(conflicts) > 0 {
-		return restoreConflictError("Cannot restore this batch. Nothing was moved.", conflicts)
+	if !conflicts.empty() {
+		return conflicts.error("Cannot restore this batch. Nothing was moved.")
 	}
 	if batchFD < 0 {
 		return restoreConflictError("Cannot restore this batch. Nothing was moved.", []string{
@@ -1203,9 +1241,7 @@ func restoreMoveOne(st *restoreState, item preflightEntry) error {
 		return err
 	}
 	if existing != nil {
-		return restoreConflictError("Cannot restore this batch. Nothing was moved.", []string{
-			entry.OriginalPath,
-		})
+		return restoreExistingPathConflictError("Cannot restore this batch. Nothing was moved.", entry.OriginalPath)
 	}
 	expected := item.identity
 	st.moved = append(st.moved, movedQuarantine{entry: entry, parts: parts, identity: expected})
@@ -1221,15 +1257,11 @@ func restoreMoveOne(st *restoreState, item preflightEntry) error {
 	err = performMove(ctx)
 	if err != nil {
 		if errors.Is(err, unix.EEXIST) {
-			return restoreConflictError("Cannot restore this batch. Nothing was moved.", []string{
-				entry.OriginalPath,
-			})
+			return restoreExistingPathConflictError("Cannot restore this batch. Nothing was moved.", entry.OriginalPath)
 		}
 		var linkErr *os.LinkError
 		if errors.As(err, &linkErr) && errors.Is(linkErr.Err, unix.EEXIST) {
-			return restoreConflictError("Cannot restore this batch. Nothing was moved.", []string{
-				entry.OriginalPath,
-			})
+			return restoreExistingPathConflictError("Cannot restore this batch. Nothing was moved.", entry.OriginalPath)
 		}
 		return restoreError("Restore failed: " + err.Error())
 	}

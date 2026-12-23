@@ -951,6 +951,93 @@ func TestRestoreMoveAndDatabaseFailuresRollBack(t *testing.T) {
 	}
 }
 
+func TestRestoreConflictSeparatesExistingPathsAndOtherReasons(t *testing.T) {
+	t.Run("destination exists is a bare path", func(t *testing.T) {
+		_, service, ids := makeLibrary(t, nil)
+		group := mustAnalysis(t, service).Groups[0]
+		plan := planGroup(t, service, group.ID, ids["keeper.flac"])
+		confirmed, err := service.ConfirmPlan(plan.Token, plan.Phrase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(service.root, "copy2.ogg")
+		if err := os.WriteFile(target, []byte("existing target"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err = service.RestoreBatch(confirmed.BatchID)
+		if CodeOf(err) != CodeRestoreConflict {
+			t.Fatalf("expected restore_conflict, got %v", err)
+		}
+		existing := ExistingPathsOf(err)
+		if len(existing) != 1 || existing[0] != target {
+			t.Fatalf("existing paths = %v, want [%s]", existing, target)
+		}
+		if conflicts := ConflictsOf(err); len(conflicts) != 1 || conflicts[0] != target {
+			t.Fatalf("conflict details = %v, want [%s]", conflicts, target)
+		}
+	})
+
+	t.Run("missing quarantined file is message detail not existing path", func(t *testing.T) {
+		_, service, ids := makeLibrary(t, nil)
+		group := mustAnalysis(t, service).Groups[0]
+		plan := planGroup(t, service, group.ID, ids["keeper.flac"])
+		confirmed, err := service.ConfirmPlan(plan.Token, plan.Phrase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batchDir := filepath.Join(service.root, ".wavetwin", "trash", confirmed.BatchID)
+		if err := os.Remove(filepath.Join(batchDir, "copy2.ogg")); err != nil {
+			t.Fatal(err)
+		}
+		_, err = service.RestoreBatch(confirmed.BatchID)
+		if CodeOf(err) != CodeRestoreConflict {
+			t.Fatalf("expected restore_conflict, got %v", err)
+		}
+		if existing := ExistingPathsOf(err); len(existing) != 0 {
+			t.Fatalf("missing quarantined file mislabeled as existing paths: %v", existing)
+		}
+		if !containsConflict(err, "Quarantined file is missing: ") {
+			t.Fatalf("missing quarantined conflict detail missing: %v", ConflictsOf(err))
+		}
+		for _, conflict := range ConflictsOf(err) {
+			if conflict == filepath.Join(service.root, "copy2.ogg") {
+				t.Fatalf("missing quarantined conflict returned bare target path: %v", ConflictsOf(err))
+			}
+		}
+		if pathExists(filepath.Join(service.root, "low", "copy1.mp3")) {
+			t.Fatal("other files must not be restored on conflict")
+		}
+		batch, _ := service.GetTrashBatch(confirmed.BatchID)
+		if batch == nil || batch.State != "quarantined" {
+			t.Fatalf("batch must remain quarantined: %+v", batch)
+		}
+	})
+
+	t.Run("tampered quarantined file is message detail not existing path", func(t *testing.T) {
+		_, service, ids := makeLibrary(t, nil)
+		group := mustAnalysis(t, service).Groups[0]
+		plan := planGroup(t, service, group.ID, ids["keeper.flac"])
+		confirmed, err := service.ConfirmPlan(plan.Token, plan.Phrase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quarantined := filepath.Join(service.root, ".wavetwin", "trash", confirmed.BatchID, "copy2.ogg")
+		if err := os.WriteFile(quarantined, []byte("tampered with extra bytes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err = service.RestoreBatch(confirmed.BatchID)
+		if CodeOf(err) != CodeRestoreConflict {
+			t.Fatalf("expected restore_conflict, got %v", err)
+		}
+		if existing := ExistingPathsOf(err); len(existing) != 0 {
+			t.Fatalf("tampered quarantined file mislabeled as existing paths: %v", existing)
+		}
+		if !containsConflict(err, "Quarantined file changed size: ") {
+			t.Fatalf("tampered conflict detail missing: %v", ConflictsOf(err))
+		}
+	})
+}
+
 func TestRestoreConflictWhenDatabasePathOccupied(t *testing.T) {
 	_, service, ids := makeLibrary(t, nil)
 	group := mustAnalysis(t, service).Groups[0]

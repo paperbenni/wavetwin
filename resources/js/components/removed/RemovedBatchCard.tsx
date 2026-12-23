@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ErrorAlert, Panel } from '@/components/Panels';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { countLabel, ensureNotMovedNotice, formatBytes, formatWhenPrefix } from '@/lib/format';
+import { countLabel, ensureNotMovedNotice, formatBytes, formatWhenPrefix, restoreConflictDetails } from '@/lib/format';
 import type { RemovedBatch, RestoreResult } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -56,9 +56,16 @@ export function RemovedBatchCard({ libraryId, batch, restoreResult, onDismissRes
         );
     };
 
-    const conflicts = matchingResult?.conflicts ?? [];
+    const { existingPaths, messages: conflictMessages } = restoreConflictDetails(
+        matchingResult?.existingPaths,
+        matchingResult?.conflicts,
+    );
     const errorMessage = matchingResult
-        ? ensureNotMovedNotice(matchingResult.message, 'The files could not be restored')
+        ? matchingResult.status === 'conflict'
+            ? existingPaths.length === 0 && conflictMessages.length === 0 && matchingResult.message
+                ? ensureNotMovedNotice(matchingResult.message, 'No files were moved.')
+                : 'No files were moved.'
+            : ensureNotMovedNotice(matchingResult.message, 'The files could not be restored')
         : '';
 
     return (
@@ -133,17 +140,27 @@ export function RemovedBatchCard({ libraryId, batch, restoreResult, onDismissRes
                     <ErrorAlert className="rounded-xl pr-12">
                         <p className="font-medium text-foreground">Could not restore this batch</p>
                         <p className="mt-1">{errorMessage}</p>
-                        {conflicts.length > 0 && (
+                        {existingPaths.length > 0 && (
                             <>
                                 <p className="mt-2 font-medium text-foreground">These paths already exist:</p>
                                 <ul className="mt-1 space-y-1 font-mono text-[12px] leading-[1.5] wrap-anywhere">
-                                    {conflicts.map((path, index) => (
+                                    {existingPaths.map((path, index) => (
                                         <li key={`${path}-${index}`}>{path}</li>
                                     ))}
                                 </ul>
                                 <p className="mt-2 text-muted-foreground">
                                     Move or rename those files, then try again.
                                 </p>
+                            </>
+                        )}
+                        {conflictMessages.length > 0 && (
+                            <>
+                                <p className="mt-2 font-medium text-foreground">Conflicts:</p>
+                                <ul className="mt-1 space-y-1 text-[12px] leading-[1.5] wrap-anywhere">
+                                    {conflictMessages.map((message, index) => (
+                                        <li key={`${message}-${index}`}>{message}</li>
+                                    ))}
+                                </ul>
                             </>
                         )}
                     </ErrorAlert>

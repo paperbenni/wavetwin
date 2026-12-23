@@ -73,12 +73,13 @@ func RestoreBatch(r *fw.Request) *fw.Response {
 	fromLibrary := form.From == "library"
 
 	payload := map[string]any{
-		"batchId":    batchID,
-		"status":     "error",
-		"fileCount":  0,
-		"totalBytes": int64(0),
-		"message":    "",
-		"conflicts":  []string{},
+		"batchId":       batchID,
+		"status":        "error",
+		"fileCount":     0,
+		"totalBytes":    int64(0),
+		"message":       "",
+		"conflicts":     []string{},
+		"existingPaths": []string{},
 	}
 	toastOnError := false
 
@@ -100,6 +101,7 @@ func RestoreBatch(r *fw.Request) *fw.Response {
 			payload["fileCount"] = result.RestoredCount
 			payload["message"] = ""
 			payload["conflicts"] = []string{}
+			payload["existingPaths"] = []string{}
 			delete(payload, "code")
 			if batchBefore == nil {
 				if restoredBatch, err := ctx.service.GetTrashBatch(batchID); err == nil && restoredBatch != nil {
@@ -119,9 +121,14 @@ func RestoreBatch(r *fw.Request) *fw.Response {
 			if conflicts == nil {
 				conflicts = []string{}
 			}
+			existingPaths := library.ExistingPathsOf(err)
+			if existingPaths == nil {
+				existingPaths = []string{}
+			}
 			payload["status"] = status
 			payload["message"] = plainMessage(err)
 			payload["conflicts"] = conflicts
+			payload["existingPaths"] = existingPaths
 			if batchBefore == nil {
 				toastOnError = true
 			}
@@ -130,13 +137,14 @@ func RestoreBatch(r *fw.Request) *fw.Response {
 
 	if fromLibrary {
 		notice := map[string]any{
-			"type":       "restored",
-			"status":     payload["status"],
-			"batchId":    payload["batchId"],
-			"fileCount":  payload["fileCount"],
-			"totalBytes": payload["totalBytes"],
-			"message":    payload["message"],
-			"conflicts":  payload["conflicts"],
+			"type":          "restored",
+			"status":        payload["status"],
+			"batchId":       payload["batchId"],
+			"fileCount":     payload["fileCount"],
+			"totalBytes":    payload["totalBytes"],
+			"message":       payload["message"],
+			"conflicts":     payload["conflicts"],
+			"existingPaths": payload["existingPaths"],
 		}
 		if code, ok := payload["code"]; ok {
 			notice["code"] = code

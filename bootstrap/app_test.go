@@ -36,6 +36,33 @@ func TestConfigureDefaultsToProductionAndNotDebug(t *testing.T) {
 	}
 }
 
+func TestTrustedHostPatternsAreAdditiveWithAPPURL(t *testing.T) {
+	patterns := trustedHostPatterns("http://127.0.0.1:8765", []string{
+		"wavetwin.example.opentunnel.xyz",
+		"*.music.example",
+	})
+	want := []string{"127.0.0.1", "*.127.0.0.1", "wavetwin.example.opentunnel.xyz", "*.music.example"}
+	if strings.Join(patterns, ",") != strings.Join(want, ",") {
+		t.Fatalf("trusted patterns = %v, want %v", patterns, want)
+	}
+
+	patterns = trustedHostPatterns("https://Music.Example:8443/library", nil)
+	if strings.Join(patterns, ",") != "music.example,*.music.example" {
+		t.Fatalf("APP_URL patterns = %v", patterns)
+	}
+
+	env := config.NewEnv(map[string]string{
+		"TRUSTED_HOSTS": " tunnel.example , *.Wild.Example , ",
+	})
+	settings := settingsFromEnv(env)
+	if env.Err() != nil {
+		t.Fatal(env.Err())
+	}
+	if strings.Join(settings.trustedHosts, ",") != "tunnel.example,*.Wild.Example" {
+		t.Fatalf("trusted hosts parsed = %v", settings.trustedHosts)
+	}
+}
+
 func TestTrustedProxySettingsRequireExplicitHosts(t *testing.T) {
 	env := config.NewEnv(map[string]string{"TRUSTED_PROXIES": "*"})
 	settings := settingsFromEnv(env)

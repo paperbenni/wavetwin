@@ -997,7 +997,7 @@ func (s *Service) GetPlan(token string) (*RemovalPlan, error) {
 		return nil, newError(CodePlanExpired, "This removal review has expired. No files were moved.")
 	}
 	if _, ok := s.usedPlans[token]; ok {
-		return nil, newError(CodePlanUsed, "This removal review is no longer available. It may have expired, already been confirmed, or the server restarted. No files were moved.")
+		return nil, newError(CodePlanUsed, "This removal review is already closed. Nothing more will move from this page.")
 	}
 	return nil, newError(CodePlanMissing, "This removal review is no longer available. It may have expired, already been confirmed, or the server restarted. No files were moved.")
 }
@@ -1285,7 +1285,7 @@ func (s *Service) ConfirmPlan(token string, typedPhrase string) (RemovalResult, 
 		}
 		if _, used := s.usedPlans[token]; used {
 			s.mu.Unlock()
-			return RemovalResult{}, newError(CodePlanUsed, "This removal review is no longer available. It may have expired, already been confirmed, or the server restarted. No files were moved.")
+			return RemovalResult{}, newError(CodePlanUsed, "This removal review is already closed. Nothing more will move from this page.")
 		}
 		s.mu.Unlock()
 		return RemovalResult{}, newError(CodePlanMissing, "This removal review is no longer available. It may have expired, already been confirmed, or the server restarted. No files were moved.")
@@ -1557,6 +1557,7 @@ func (s *Service) RestoreBatch(batchID string) (RestoreResult, error) {
 	}
 	targetPaths := make([]string, 0, len(batch.Entries))
 	pathConflicts := make([]string, 0)
+	existingPaths := make([]string, 0)
 	for _, entry := range batch.Entries {
 		if _, err := ValidateRelativePath(entry.RelativePath); err != nil {
 			pathConflicts = append(pathConflicts, err.Error())
@@ -1577,9 +1578,7 @@ func (s *Service) RestoreBatch(batchID string) (RestoreResult, error) {
 	if err != nil {
 		return RestoreResult{}, err
 	}
-	for _, path := range existing {
-		pathConflicts = append(pathConflicts, path)
-	}
+	existingPaths = append(existingPaths, existing...)
 	restoredAt := NowISO(s.now())
 	restoreRecorded := func() (bool, error) {
 		recorded, err := s.db.GetTrashBatch(batchID)
@@ -1633,7 +1632,7 @@ func (s *Service) RestoreBatch(batchID string) (RestoreResult, error) {
 				panic(recovered)
 			}
 		}()
-		coreErr = RestoreBatchFiles(
+		coreErr = restoreBatchFiles(
 			s.root,
 			*batch,
 			func() error {
@@ -1649,6 +1648,7 @@ func (s *Service) RestoreBatch(batchID string) (RestoreResult, error) {
 				return nil
 			},
 			pathConflicts,
+			existingPaths,
 			&s.rootIdentity,
 			restoreRecorded,
 		)

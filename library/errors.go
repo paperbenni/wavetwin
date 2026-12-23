@@ -41,6 +41,7 @@ type Error struct {
 	Code           ErrorCode
 	Message        string
 	Conflicts      []string
+	ExistingPaths  []string
 	RollbackErrors []string
 	Missing        []string
 	Err            error
@@ -96,6 +97,17 @@ func ConflictsOf(err error) []string {
 	return nil
 }
 
+// ExistingPathsOf returns bare restore destination paths that already exist.
+func ExistingPathsOf(err error) []string {
+	var domain *Error
+	if errors.As(err, &domain) && domain != nil {
+		out := make([]string, len(domain.ExistingPaths))
+		copy(out, domain.ExistingPaths)
+		return out
+	}
+	return nil
+}
+
 // RollbackErrorsOf returns rollback error details attached to err.
 func RollbackErrorsOf(err error) []string {
 	var domain *Error
@@ -125,6 +137,14 @@ func restoreError(message string) *Error {
 
 func restoreConflictError(message string, conflicts []string) *Error {
 	return &Error{Code: CodeRestoreConflict, Message: message, Conflicts: conflicts}
+}
+
+func restoreConflictDetailsError(message string, conflicts []string, existingPaths []string) *Error {
+	return &Error{Code: CodeRestoreConflict, Message: message, Conflicts: conflicts, ExistingPaths: existingPaths}
+}
+
+func restoreExistingPathConflictError(message string, existingPaths ...string) *Error {
+	return restoreConflictDetailsError(message, append([]string(nil), existingPaths...), append([]string(nil), existingPaths...))
 }
 
 func trashError(message string, rollbackErrors ...string) *Error {

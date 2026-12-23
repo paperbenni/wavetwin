@@ -229,10 +229,31 @@ export function ensureNotMovedNotice(
     fallback = 'The action could not be completed.',
 ): string {
     const text = ensurePeriod(message, fallback);
-    if (/no files were moved|nothing (?:was|were) moved|files were (?:not|never) moved/i.test(text)) {
+    if (
+        /no files were moved|nothing (?:was|were) moved|nothing more will move|files were (?:not|never) moved/i.test(
+            text,
+        )
+    ) {
         return text;
     }
     return `${text} No files were moved.`;
+}
+
+export type RestoreConflictDetails = {
+    existingPaths: string[];
+    messages: string[];
+};
+
+export function restoreConflictDetails(
+    existingPaths: string[] | null | undefined,
+    conflicts: string[] | null | undefined,
+): RestoreConflictDetails {
+    const paths = [...(existingPaths ?? [])];
+    const known = new Set(paths);
+    return {
+        existingPaths: paths,
+        messages: (conflicts ?? []).filter((item) => !known.has(item)),
+    };
 }
 
 export function joinParts(parts: Array<string | null | undefined | false>, separator = ' · '): string {

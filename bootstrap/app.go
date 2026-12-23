@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -52,12 +53,15 @@ func Options() laravel.Options {
 			// allowlist of proxy addresses or CIDR networks is configured.
 			m.Proxies = append([]string(nil), settings.trustedProxies...)
 			if len(settings.trustedHosts) > 0 {
-				m.Global.Replace(middleware.TrustHosts{Hosts: append([]string(nil), settings.trustedHosts...)})
+				m.Global.Replace(middleware.TrustHosts{
+					Hosts: trustedHostPatterns(cfg.App.URL, settings.trustedHosts),
+				})
 			}
 			m.Web.Replace(middleware.EncryptCookies{Except: []string{access.CookieName}})
 			m.Web.Prepend(webhandlers.HandleAccessKey{})
 			m.Web.Append(auth.Session[models.User]{})
 			m.Web.Append(webhandlers.RequireAccess{})
+			m.API.Prepend(webhandlers.HandleAccessKey{})
 			m.API.Append(webhandlers.RequireAccess{})
 
 			m.Web.Append(inertia.Middleware{
@@ -97,6 +101,33 @@ func settingsFromEnv(env *config.Env) runtimeSettings {
 		trustedProxies: env.Value("TRUSTED_PROXIES", []string{}, parseProxies),
 		trustedHosts:   env.List("TRUSTED_HOSTS"),
 	}
+}
+
+// trustedHostPatterns combines the APP_URL host (including its subdomains,
+// matching TrustHosts' default behavior) with configured TRUSTED_HOSTS so the
+// extra hosts are additive rather than replacing the app's own host.
+func trustedHostPatterns(appURL string, configured []string) []string {
+	patterns := make([]string, 0, len(configured)+2)
+	if appHost := appURLHost(appURL); appHost != "" {
+		patterns = append(patterns, appHost)
+		if appHost != "*" && !strings.HasPrefix(appHost, "*.") {
+			patterns = append(patterns, "*."+appHost)
+		}
+	}
+	for _, host := range configured {
+		if host = strings.TrimSpace(host); host != "" {
+			patterns = append(patterns, host)
+		}
+	}
+	return patterns
+}
+
+func appURLHost(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(parsed.Hostname())
 }
 
 func configure(cfg *config.Config, env *config.Env) {

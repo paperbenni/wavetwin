@@ -27,24 +27,86 @@ func isPublicRoute(r *fw.Request) bool {
 // the key never enters session storage, WAL, previous_url or Inertia URLs.
 type HandleAccessKey struct{}
 
+type rawQueryInfo struct {
+	cleaned   string
+	hasKey    bool
+	key       string
+	keyUsable bool
+	dirty     bool
+}
+
+// parseRawQuery parses the raw query independently of net/url's ParseQuery so
+// semicolon separators, percent-encoded names/values and malformed segments are
+// still detected, stripped and rebuilt safely. Semicolons and ampersands both
+// separate pairs, matching browser/query-string conventional handling rather
+// than the stricter url.ParseQuery behavior that drops such segments.
+func parseRawQuery(raw string) rawQueryInfo {
+	values := url.Values{}
+	var keys []string
+	keyMalformed := false
+	dirty := false
+	for _, segment := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' }) {
+		rawName, rawValue, _ := strings.Cut(segment, "=")
+		name, err := url.QueryUnescape(rawName)
+		if err != nil {
+			// Drop malformed segments entirely so raw key material can never
+			// survive in the cleaned query.
+			dirty = true
+			continue
+		}
+		value, valueErr := url.QueryUnescape(rawValue)
+		if strings.EqualFold(name, "key") {
+			if valueErr != nil {
+				keyMalformed = true
+				dirty = true
+				continue
+			}
+			keys = append(keys, value)
+			continue
+		}
+		if valueErr != nil {
+			dirty = true
+			continue
+		}
+		values.Add(name, value)
+	}
+	result := rawQueryInfo{cleaned: values.Encode(), dirty: dirty}
+	if len(keys) > 0 || keyMalformed {
+		result.hasKey = true
+	}
+	if len(keys) > 0 && !keyMalformed {
+		result.key = keys[0]
+		result.keyUsable = true
+		for _, key := range keys[1:] {
+			if key != result.key {
+				result.keyUsable = false
+				break
+			}
+		}
+	}
+	return result
+}
+
 func (HandleAccessKey) Handle(r *fw.Request, next fw.Next) *fw.Response {
-	values, present := r.URL.Query()["key"]
-	if !present {
+	parsed := parseRawQuery(r.URL.RawQuery)
+	if !parsed.hasKey && !parsed.dirty {
+		return next(r)
+	}
+
+	// Rewrite the URL before anything else sees it: sessions, Inertia props,
+	// redirects, handlers and logs must only ever observe the clean query.
+	stripped := *r.URL
+	stripped.RawQuery = parsed.cleaned
+	r.URL = &stripped
+	r.RequestURI = stripped.RequestURI()
+	if !parsed.hasKey {
 		return next(r)
 	}
 	svc := services.From(r)
-	candidate := ""
-	if len(values) > 0 {
-		candidate = values[0]
-	}
 
 	// For non-GET/HEAD requests, strip the key from the URL and continue so it
 	// cannot leak into framework sessions, logs or error pages.
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		stripped := *r.URL
-		stripped.RawQuery = queryWithoutKey(r.URL.RawQuery)
-		r.URL = &stripped
-		r.RequestURI = stripped.RequestURI()
 		return next(r)
 	}
 
@@ -53,12 +115,12 @@ func (HandleAccessKey) Handle(r *fw.Request, next fw.Next) *fw.Response {
 		return fw.Redirect(target).WithStatus(http.StatusSeeOther)
 	}
 
-	if candidate != "" {
+	if parsed.keyUsable && parsed.key != "" {
 		expected, err := svc.AccessKey()
 		if err != nil {
 			return renderErrorPage(r, http.StatusInternalServerError, "The access key is not available for this server.")
 		}
-		if access.KeysMatch(candidate, expected) {
+		if access.KeysMatch(parsed.key, expected) {
 			token, err := svc.Sessions().Create()
 			if err != nil {
 				return renderErrorPage(r, http.StatusInternalServerError, "Could not start a session. Try again.")
@@ -135,23 +197,7 @@ func wantsUnauthorizedJSON(r *fw.Request) bool {
 }
 
 func queryWithoutKey(raw string) string {
-	parts := strings.Split(raw, "&")
-	kept := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part == "" {
-			continue
-		}
-		name, _, _ := strings.Cut(part, "=")
-		decoded, err := url.QueryUnescape(name)
-		if err != nil {
-			decoded = name
-		}
-		if decoded == "key" {
-			continue
-		}
-		kept = append(kept, part)
-	}
-	return strings.Join(kept, "&")
+	return parseRawQuery(raw).cleaned
 }
 
 func targetWithoutKey(r *fw.Request) string {
@@ -163,17 +209,14 @@ func targetWithoutKey(r *fw.Request) string {
 func sanitizeNextNoKey(raw string) string {
 	safe := access.SanitizeNext(raw)
 	parsed, err := url.Parse(safe)
-	if err != nil {
-		return "/"
-	}
-	if parsed.RawQuery == "" {
+	if err != nil || parsed.RawQuery == "" {
 		return safe
 	}
-	cleanQuery := queryWithoutKey(parsed.RawQuery)
-	if cleanQuery == parsed.RawQuery {
+	parsedQuery := parseRawQuery(parsed.RawQuery)
+	if !parsedQuery.hasKey && !parsedQuery.dirty {
 		return safe
 	}
-	parsed.RawQuery = cleanQuery
+	parsed.RawQuery = parsedQuery.cleaned
 	return access.SanitizeNext(parsed.RequestURI())
 }
 

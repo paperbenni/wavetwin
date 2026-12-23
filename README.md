@@ -127,7 +127,7 @@ go run . web --data-dir /tmp/wavetwin-dev --port 8765
 
 Ship the `wavetwin` binary, `public/` (including `public/build/`), and a writable `storage/` directory. Set `WAVETWIN_DATA_DIR` (or pass `--data-dir`) to the desired library data location, and optionally provide `.env` for `APP_KEY`, `APP_URL` and logging settings. The server listens on `127.0.0.1:8765` by default; use a reverse proxy or tunnel for remote access and keep the access key private.
 
-Set `APP_URL` to the public URL when using a tunnel or reverse proxy so host checks accept its Host header. If the public host differs from `APP_URL`, list it in `TRUSTED_HOSTS` (comma-separated host names or `*.example.com` patterns). When TLS terminates at a proxy, list the proxy address or CIDR range in `TRUSTED_PROXIES` so its `X-Forwarded-Proto: https` header is trusted and session cookies get the Secure attribute. Do not use `*` for `TRUSTED_PROXIES`; wildcard proxy trust is rejected.
+Set `APP_URL` to the public URL when using a tunnel or reverse proxy so host checks accept its Host header. Host checks always accept the `APP_URL` host and its subdomains; list any additional hosts in `TRUSTED_HOSTS` (comma-separated host names or `*.example.com` patterns), which adds to the `APP_URL` host rather than replacing it. When TLS terminates at a proxy, list the proxy address or CIDR range in `TRUSTED_PROXIES` so its `X-Forwarded-Proto: https` header is trusted and session cookies get the Secure attribute. Do not use `*` for `TRUSTED_PROXIES`; wildcard proxy trust is rejected.
 
 ## License
 

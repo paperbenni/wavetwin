@@ -93,6 +93,10 @@ export function normalizeRestoreResult(raw: unknown): RestoreResult | null {
     const conflicts = Array.isArray(raw.conflicts)
         ? raw.conflicts.filter((item): item is string => typeof item === 'string')
         : undefined;
+    const existingPathsRaw = raw.existingPaths ?? raw.existing_paths;
+    const existingPaths = Array.isArray(existingPathsRaw)
+        ? existingPathsRaw.filter((item): item is string => typeof item === 'string')
+        : undefined;
 
     return {
         batchId,
@@ -101,6 +105,7 @@ export function normalizeRestoreResult(raw: unknown): RestoreResult | null {
         totalBytes,
         message: typeof raw.message === 'string' ? raw.message : undefined,
         conflicts,
+        existingPaths,
         code: typeof raw.code === 'string' ? raw.code : undefined,
     };
 }
@@ -133,6 +138,10 @@ function normalizeNotice(raw: unknown): LibraryNotice | null {
         const conflicts = Array.isArray(raw.conflicts)
             ? raw.conflicts.filter((item): item is string => typeof item === 'string')
             : undefined;
+        const existingPathsRaw = raw.existingPaths ?? raw.existing_paths;
+        const existingPaths = Array.isArray(existingPathsRaw)
+            ? existingPathsRaw.filter((item): item is string => typeof item === 'string')
+            : undefined;
         return {
             type: 'restored',
             status,
@@ -146,6 +155,7 @@ function normalizeNotice(raw: unknown): LibraryNotice | null {
             totalBytes: numberOrUndefined(raw.totalBytes ?? raw.total_bytes),
             message: typeof raw.message === 'string' ? raw.message : undefined,
             conflicts,
+            existingPaths,
         };
     }
 
@@ -178,7 +188,7 @@ export function noticeSignature(notice: LibraryNotice | null): string {
     }
 
     if (notice.type === 'restored') {
-        return `restored:${notice.status}:${notice.batchId ?? ''}:${notice.fileCount ?? ''}:${notice.message ?? ''}:${(notice.conflicts ?? []).join('|')}`;
+        return `restored:${notice.status}:${notice.batchId ?? ''}:${notice.fileCount ?? ''}:${notice.message ?? ''}:${(notice.conflicts ?? []).join('|')}:${(notice.existingPaths ?? []).join('|')}`;
     }
 
     return 'false_positive';

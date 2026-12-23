@@ -481,6 +481,7 @@ func TestPlanConfirmFailureRestoreAndNoticeFlows(t *testing.T) {
 	fromLibraryConflict.AssertFlash("libraryNotice.status", "conflict")
 	fromLibraryConflict.AssertFlash("libraryNotice.batchId", nextBatch)
 	fromLibraryConflict.AssertFlash("libraryNotice.conflicts.0", nextRemovalPath)
+	fromLibraryConflict.AssertFlash("libraryNotice.existingPaths.0", nextRemovalPath)
 	if data, err := os.ReadFile(nextRemovalPath); err != nil || string(data) != "conflict" {
 		t.Fatalf("conflict file changed on library restore: %q %v", data, err)
 	}
@@ -754,9 +755,68 @@ func TestConfirmOnUnavailableRootConsumesTokenAndReturns422(t *testing.T) {
 	used := client.Get(libraryURL(libraryID) + "/removals/" + token).AssertOK().AssertInertia("Library/Review")
 	used.AssertProp("plan", nil)
 	used.AssertProp("unavailable.code", "plan_used")
+	if message := strings.ToLower(used.Prop[string]("unavailable.message")); strings.Contains(message, "no files were moved") || strings.Contains(message, "nothing was moved") {
+		t.Fatalf("plan_used unavailable message falsely claims files were not moved: %q", message)
+	}
 	again := client.Post(libraryURL(libraryID)+"/removals/"+token, url.Values{"phrase": {phrase}})
 	again.AssertUnprocessable().AssertInertia("Library/Review")
 	again.AssertProp("failure.code", "plan_used")
+	if message := strings.ToLower(again.Prop[string]("failure.message")); strings.Contains(message, "no files were moved") || strings.Contains(message, "nothing was moved") {
+		t.Fatalf("plan_used failure message falsely claims files were not moved: %q", message)
+	}
+}
+
+func TestRestoreConflictPayloadSeparatesExistingPathsFromMissingFile(t *testing.T) {
+	client := newLoggedInClient(t)
+	root := duplicateFixture(t)
+	service, analysis := openScannedLibrary(t, client, root)
+	libraryID := service.ID()
+	group := analysis.Groups[0]
+	planRes := client.Post(groupURL(libraryID, group.ID)+"/plans", url.Values{
+		"keeper_track_id": {strconv.FormatInt(group.RecommendedKeeperID, 10)},
+	})
+	planRes.AssertOK().AssertInertia("Library/Review")
+	token := planRes.Prop[string]("plan.token")
+	phrase := planRes.Prop[string]("plan.phrase")
+	confirmed := client.Post(libraryURL(libraryID)+"/removals/"+token, url.Values{"phrase": {phrase}})
+	confirmed.AssertRedirect(libraryURL(libraryID))
+	batchID := confirmed.Flash[string]("libraryNotice.batchId")
+	if batchID == "" {
+		t.Fatal("missing batch id")
+	}
+	batch, err := service.GetTrashBatch(batchID)
+	if err != nil || batch == nil || len(batch.Entries) != 1 {
+		t.Fatalf("unexpected batch: %+v err=%v", batch, err)
+	}
+	entry := batch.Entries[0]
+	removalPath := entry.OriginalPath
+	if err := os.MkdirAll(filepath.Dir(removalPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(removalPath, []byte("existing"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	conflict := client.Post(libraryURL(libraryID)+"/batches/"+batchID+"/restore", url.Values{"from": {"removed"}})
+	conflict.AssertRedirect(libraryURL(libraryID) + "/removed").AssertOK().AssertInertia("Library/Removed")
+	conflict.AssertFlash("restoreResult.status", "conflict")
+	conflict.AssertFlash("restoreResult.existingPaths.0", removalPath)
+	conflict.AssertFlash("restoreResult.conflicts.0", removalPath)
+	conflict.AssertFlash("restoreResult.message", "Cannot restore this batch. Nothing was moved.")
+	if err := os.Remove(removalPath); err != nil {
+		t.Fatal(err)
+	}
+
+	quarantinePath := filepath.Join(service.Root(), ".wavetwin", "trash", batchID, filepath.FromSlash(entry.RelativePath))
+	if err := os.Remove(quarantinePath); err != nil {
+		t.Fatal(err)
+	}
+	missing := client.Post(libraryURL(libraryID)+"/batches/"+batchID+"/restore", url.Values{"from": {"removed"}})
+	missing.AssertRedirect(libraryURL(libraryID) + "/removed").AssertOK().AssertInertia("Library/Removed")
+	missing.AssertFlash("restoreResult.status", "conflict")
+	missing.AssertFlashMissing("restoreResult.existingPaths.0")
+	missing.AssertFlash("restoreResult.conflicts.0", "Quarantined file is missing: "+quarantinePath)
+	missing.AssertFlash("restoreResult.message", "Cannot restore this batch. Nothing was moved.")
 }
 
 func TestQuarantinedMissingFileWarningReachesLibraryPage(t *testing.T) {

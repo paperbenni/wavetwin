@@ -80,6 +80,7 @@ export default function LibraryReview() {
         setPhraseInput('');
     }, [plan?.token]);
 
+    const closedPlanFailure = failure?.code === 'plan_used';
     const focusKey = failure
         ? `failure:${failure.code ?? ''}:${failure.message ?? ''}`
         : plan
@@ -87,13 +88,11 @@ export default function LibraryReview() {
           : `unavailable:${unavailable?.code ?? 'missing'}`;
 
     useEffect(() => {
-        const target = failure
-            ? document.getElementById('review-failure-alert')
-            : document.getElementById('review-title');
+        const target = document.getElementById(failure && !closedPlanFailure ? 'review-failure-alert' : 'review-title');
         if (target instanceof HTMLElement) {
             target.focus({ preventScroll: true });
         }
-    }, [focusKey, failure]);
+    }, [focusKey, failure, closedPlanFailure]);
 
     const submitConfirm = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -131,8 +130,35 @@ export default function LibraryReview() {
         );
     }
 
+    const closedReview = (
+        <PageShell maxWidth="review" focusHeading={false} header={header}>
+            <div className="mx-auto max-w-xl">
+                <MessagePanel
+                    id="review-title"
+                    title="This review is already closed"
+                    body="It was completed or cancelled, and nothing more will move from this page."
+                    actions={
+                        <>
+                            <Link href={libraryHref} className={buttonVariants()}>
+                                Back to library
+                            </Link>
+                            <Link href={`${libraryHref}/removed`} className={buttonVariants({ variant: 'ghost' })}>
+                                View Recently removed
+                            </Link>
+                        </>
+                    }
+                />
+            </div>
+        </PageShell>
+    );
+
     // Failure state: the server rejected the confirmation and consumed the token.
+    // A used token may follow an earlier successful confirmation, so it must not
+    // claim files were not moved.
     if (failure) {
+        if (failure.code === 'plan_used') {
+            return closedReview;
+        }
         const mapped = failure.code ? FAILURE_MESSAGES[failure.code] : undefined;
         const message = ensureNotMovedNotice(mapped ?? failure.message, 'The removal could not be completed.');
 
@@ -218,30 +244,7 @@ export default function LibraryReview() {
         }
 
         if (code === 'plan_used') {
-            return (
-                <PageShell maxWidth="review" focusHeading={false} header={header}>
-                    <div className="mx-auto max-w-xl">
-                        <MessagePanel
-                            id="review-title"
-                            title="This review is already closed"
-                            body="It was completed or cancelled, and nothing more will move from this page."
-                            actions={
-                                <>
-                                    <Link href={libraryHref} className={buttonVariants()}>
-                                        Back to library
-                                    </Link>
-                                    <Link
-                                        href={`${libraryHref}/removed`}
-                                        className={buttonVariants({ variant: 'ghost' })}
-                                    >
-                                        View Recently removed
-                                    </Link>
-                                </>
-                            }
-                        />
-                    </div>
-                </PageShell>
-            );
+            return closedReview;
         }
 
         if (code === 'scan_running') {

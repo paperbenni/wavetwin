@@ -235,7 +235,7 @@ func ensureNotMovedMessage(message string) string {
 		return "The removal could not be completed. No files were moved."
 	}
 	lower := strings.ToLower(message)
-	if strings.Contains(lower, "no files were moved") || strings.Contains(lower, "nothing was moved") || strings.Contains(lower, "files were not moved") {
+	if strings.Contains(lower, "no files were moved") || strings.Contains(lower, "nothing was moved") || strings.Contains(lower, "nothing more will move") || strings.Contains(lower, "files were not moved") {
 		return message
 	}
 	return message + " No files were moved."
