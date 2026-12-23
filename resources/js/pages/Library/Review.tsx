@@ -2,6 +2,7 @@ import { Link, router, usePage } from '@inertiajs/react';
 import { Check, Loader2, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Disclosure } from '@/components/Disclosure';
+import { LibraryOpenError } from '@/components/LibraryOpenError';
 import { ErrorAlert, MessagePanel, Panel } from '@/components/Panels';
 import { ReviewBar } from '@/components/shell/ReviewBar';
 import { PageShell } from '@/components/shell/PageShell';
@@ -10,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import { countLabel, formatBytes, formatTime, joinParts, pluralize } from '@/lib/format';
-import { firstError, isScanActive } from '@/lib/inertia';
+import { firstError, getLibraryError, isScanActive } from '@/lib/inertia';
 import type { CopySummary, PlanGroup, ReviewProps } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -53,6 +54,7 @@ export default function LibraryReview() {
     const unavailable = props.unavailable ?? null;
     const libraryId = library?.id ?? '';
     const libraryHref = libraryId ? `/libraries/${libraryId}` : '/';
+    const libraryError = getLibraryError(props as Record<string, unknown>);
     const scanning = isScanActive(scan);
     const errors = props.errors ?? {};
 
@@ -116,6 +118,18 @@ export default function LibraryReview() {
     };
 
     const header = <ReviewBar library={library} busy={submitting} maxWidth="review" />;
+
+    if (libraryError) {
+        return (
+            <PageShell
+                maxWidth="review"
+                focusHeading={false}
+                header={<ReviewBar library={library} maxWidth="review" />}
+            >
+                <LibraryOpenError message={libraryError} />
+            </PageShell>
+        );
+    }
 
     // Failure state: the server rejected the confirmation and consumed the token.
     if (failure) {
@@ -230,13 +244,35 @@ export default function LibraryReview() {
             );
         }
 
+        if (code === 'scan_running') {
+            return (
+                <PageShell maxWidth="review" focusHeading={false} header={header}>
+                    <div className="mx-auto max-w-xl">
+                        <MessagePanel
+                            id="review-title"
+                            title="A scan is running"
+                            body="Wait for the scan to finish, then review removal from the library. Nothing was moved."
+                            actions={
+                                <Link href={libraryHref} className={buttonVariants()}>
+                                    Back to library
+                                </Link>
+                            }
+                        />
+                    </div>
+                </PageShell>
+            );
+        }
+
         return (
             <PageShell maxWidth="review" focusHeading={false} header={header}>
                 <div className="mx-auto max-w-xl">
                     <MessagePanel
                         id="review-title"
                         title="This review is no longer available"
-                        body="The link may be incomplete, or the review expired or was already used. Nothing was moved."
+                        body={
+                            unavailable?.message ||
+                            'The link may be incomplete, or the review expired or was already used. Nothing was moved.'
+                        }
                         actions={
                             <Link href={libraryHref} className={buttonVariants()}>
                                 Back to library
