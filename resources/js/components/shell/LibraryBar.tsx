@@ -74,8 +74,8 @@ function LibrarySwitcher({
             <DropdownMenuContent align="start" className="w-[min(22rem,calc(100vw-2rem))]">
                 {libraries.length > 0 && (
                     <>
-                        <DropdownMenuLabel className="text-xs text-muted-foreground">Libraries</DropdownMenuLabel>
                         <DropdownMenuGroup>
+                            <DropdownMenuLabel className="text-xs text-muted-foreground">Libraries</DropdownMenuLabel>
                             {libraries.map((item) => (
                                 <DropdownMenuItem
                                     key={item.id}
