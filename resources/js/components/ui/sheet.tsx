@@ -31,7 +31,7 @@ function SheetOverlay({
 }: Omit<React.ComponentProps<typeof SheetPrimitive.DrawerBackdrop>, 'className'> & {
     className?: string;
 }) {
-    return <SheetPrimitive.DrawerBackdrop className={cn('fixed inset-0 z-50 m-0 bg-black/80', className)} {...props} />;
+    return <SheetPrimitive.DrawerBackdrop className={cn('fixed inset-0 z-50 m-0 bg-black/40', className)} {...props} />;
 }
 
 function SheetContent({
@@ -50,17 +50,20 @@ function SheetContent({
             <SheetPrimitive.DrawerContent
                 className={cn(
                     'bg-background flex flex-col gap-4 shadow-lg outline-none',
-                    side === 'right' && 'h-full w-3/4 border-l sm:max-w-sm',
-                    side === 'left' && 'h-full w-3/4 border-r sm:max-w-sm',
-                    side === 'top' && 'h-auto w-full border-b',
-                    side === 'bottom' && 'h-auto w-full border-t',
+                    side === 'right' && 'h-dvh w-[86vw] max-w-sm rounded-l-2xl border-l',
+                    side === 'left' && 'h-dvh w-[86vw] max-w-sm rounded-r-2xl border-r',
+                    side === 'top' && 'h-auto w-full rounded-b-2xl border-b',
+                    side === 'bottom' && 'h-auto w-full rounded-t-2xl border-t',
                     className,
                 )}
                 {...props}
             >
                 {children}
-                <SheetPrimitive.DrawerClose className="ring-offset-background focus:ring-ring absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none">
-                    <XIcon className="size-4" />
+                <SheetPrimitive.DrawerClose
+                    aria-label="Close menu"
+                    className="ring-offset-background focus:ring-ring absolute top-2 right-2 inline-flex size-11 items-center justify-center rounded-lg opacity-70 transition-fast hover:bg-accent hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none"
+                >
+                    <XIcon className="size-5" />
                     <span className="sr-only">Close</span>
                 </SheetPrimitive.DrawerClose>
             </SheetPrimitive.DrawerContent>
